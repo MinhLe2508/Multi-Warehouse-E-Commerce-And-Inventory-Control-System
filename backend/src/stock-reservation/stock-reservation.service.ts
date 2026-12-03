@@ -46,7 +46,7 @@ const byBigInt = (a: bigint, b: bigint): number => (a < b ? -1 : a > b ? 1 : 0);
     FOR UPDATE -> PostgreSQL báo "deadlock detected" (40P01) và hủy một bên.
     Khóa trước còn cho phép OrdersService đọc availableStock CHÍNH XÁC để phân bổ kho.
 
-  Quy ước (docs/api/stock-reservation-contract.md):
+  Quy ước khi giữ chỗ tồn kho:
   - Mọi hàm nhận `tx` của caller, chạy trong transaction đó, KHÔNG tự mở transaction.
   - Thứ tự khóa mọi luồng: Order -> Inventory (id tăng dần) -> Reservation (id tăng dần).
   - Không viết lại thuật toán giữ chỗ: việc kiểm tra tồn dưới khóa do fn_reserve_stock() làm.
@@ -102,6 +102,7 @@ export class StockReservationService {
     orderId: string,
     allocations: ReservationAllocation[],
     actorId: string,
+    ttlMinutes = RESERVATION_TTL_MINUTES,
   ): Promise<ReservedItem[]> {
     this.assertUuid(orderId, 'orderId');
     this.assertUuid(actorId, 'actorId');
@@ -140,7 +141,7 @@ export class StockReservationService {
         inventoryId: allocation.inventoryId,
         orderId,
         quantity: allocation.quantity,
-        ttlMinutes: RESERVATION_TTL_MINUTES,
+        ttlMinutes,
         actorId,
       });
       const row = await this.repository.linkReservation(

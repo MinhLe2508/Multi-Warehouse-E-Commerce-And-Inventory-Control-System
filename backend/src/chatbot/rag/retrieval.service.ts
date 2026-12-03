@@ -32,6 +32,16 @@ export interface RetrievalResult {
   scoreType?: RetrievalScoreType;
 }
 
+const normalizeKeywords = (text: string) =>
+  text
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .replace(/đ/g, 'd')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\bwi fi\b/g, 'wifi')
+    .trim();
+
 @Injectable()
 export class RetrievalService {
   private readonly logger = new Logger(RetrievalService.name);
@@ -135,8 +145,18 @@ export class RetrievalService {
       }));
 
       const topSimilarity = allDocs[0]?.similarity;
-      // Lọc các document đạt ngưỡng tối thiểu
-      const documents = allDocs.filter((d) => d.similarity >= minSimilarity);
+      const asksInstallment = /\b(tra gop|lai suat)\b/.test(
+        normalizeKeywords(trimmedQuery),
+      );
+      // Lọc các document đạt ngưỡng tối thiểu và không khớp giả các chủ đề ngoài phạm vi (như trả góp)
+      const documents = allDocs.filter(
+        (d) =>
+          d.similarity >= minSimilarity &&
+          (!asksInstallment ||
+            /\b(tra gop|lai suat)\b/.test(
+              normalizeKeywords(`${d.title} ${d.content}`),
+            )),
+      );
 
       const hasHighConfidence = documents.some(
         (d) => d.similarity >= this.HIGH_CONFIDENCE_THRESHOLD,
@@ -146,43 +166,34 @@ export class RetrievalService {
         `RAG Search "${trimmedQuery.substring(0, 40)}...": top similarity: ${topSimilarity?.toFixed(3) ?? 'N/A'}, giữ lại ${documents.length}/${allDocs.length} docs (ngưỡng: ${minSimilarity})`,
       );
 
-      return {
-        query: trimmedQuery,
-        documents,
-        hasHighConfidence,
-        mode: 'VECTOR',
-        scoreType: 'cosine_similarity',
-      };
-    } catch (error: unknown) {
-      const msg = error instanceof Error ? error.message : String(error);
-      this.logger.error(`Lỗi khi tìm kiếm tri thức RAG: ${msg}`);
-
-      // Nếu Voyage AI bị giới hạn tần suất (429 Free Tier) hoặc mất mạng tạm thời,
-      // fallback sang tìm kiếm toàn văn (keyword) trên bảng kb_documents.
-      // Điểm keyword được tách biệt hoàn toàn với cosine similarity (scoreType = 'keyword_match').
-      const keywordDocs = await this.fallbackKeywordSearch(trimmedQuery, limit);
-      if (keywordDocs.length > 0) {
-        const hasHighConfidence = keywordDocs.some(
-          (d) => (d.keywordScore ?? 0) >= this.HIGH_CONFIDENCE_KEYWORD_SCORE,
-        );
+      if (documents.length > 0) {
         return {
           query: trimmedQuery,
-          documents: keywordDocs,
+          documents,
           hasHighConfidence,
-          mode: 'KEYWORD',
-          scoreType: 'keyword_match',
+          mode: 'VECTOR',
+          scoreType: 'cosine_similarity',
         };
       }
-
-      // Fallback mềm: không crash ứng dụng nếu vector DB có sự cố
-      return {
-        query: trimmedQuery,
-        documents: [],
-        hasHighConfidence: false,
-        mode: 'NONE',
-        scoreType: 'keyword_match',
-      };
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.debug(`Chuyển sang tìm kiếm từ khóa: ${message}`);
     }
+
+    const documents = await this.fallbackKeywordSearch(
+      trimmedQuery,
+      limit,
+      options?.docType,
+    );
+    return {
+      query: trimmedQuery,
+      documents,
+      hasHighConfidence: documents.some(
+        (doc) => (doc.keywordScore ?? 0) >= this.HIGH_CONFIDENCE_KEYWORD_SCORE,
+      ),
+      mode: documents.length ? 'KEYWORD' : 'NONE',
+      scoreType: 'keyword_match',
+    };
   }
 
   /**
@@ -192,6 +203,7 @@ export class RetrievalService {
   private async fallbackKeywordSearch(
     query: string,
     limit: number,
+    docType?: string,
   ): Promise<RetrievedDocument[]> {
     if (
       !this.prisma.kbDocument ||
@@ -200,7 +212,7 @@ export class RetrievalService {
       return [];
     }
 
-    const lower = query.toLowerCase();
+    const normalized = ' ' + normalizeKeywords(query) + ' ';
 
     // Danh mục chủ đề tri thức đặc trưng của hệ thống (dùng từ khóa/cụm từ cụ thể theo domain)
     const specificTopics = [
@@ -213,6 +225,7 @@ export class RetrievalService {
       'phí ship',
       'miễn phí vận chuyển',
       'miễn phí giao hàng',
+      'phương thức thanh toán',
       'thanh toán',
       'hủy đơn',
       'tích điểm',
@@ -232,11 +245,125 @@ export class RetrievalService {
       'đánh giá sản phẩm',
       'địa chỉ giao hàng',
       'bảo mật',
+      'tên đăng nhập',
+      'đăng nhập bằng gmail',
+      'email xác thực',
+      'liên kết kích hoạt',
+      'thư mời',
+      'quên mật khẩu',
+      'đổi mật khẩu',
+      'đổi vai trò',
+      'nhân viên xuống khách hàng',
+      'chuyển tài khoản thành nhân viên',
+      'nhân viên kho mua hàng',
+      'hồ sơ',
+      'số điện thoại',
+      'mua ngay',
+      'giỏ hàng',
+      'thời hạn giữ hàng',
+      'hết hạn giữ hàng',
+      'chờ thanh toán',
+      'đơn đã xác nhận',
+      'đã giao',
+      'theo dõi kiện hàng',
+      'cod',
+      'vietqr',
+      'mã qr',
+      'chuyển khoản',
+      'nội dung chuyển khoản',
+      'mã giao dịch',
+      'sai số tiền',
+      'thiếu tiền',
+      'thừa tiền',
+      'sai nội dung',
+      'chuyển tiền sau',
+      'vẫn chờ xác nhận',
+      'chưa xác nhận',
+      'đối soát',
+      'đổi phương thức thanh toán',
+      'đổi địa chỉ nhận hàng',
+      'thông báo đơn mua hàng',
+      'mã sku',
+      'sku là gì',
+      'còn hàng',
+      'tồn khả dụng',
+      'kho khác',
+      'phân bổ kho',
+      'khoảng giá',
+      'so sánh sản phẩm',
+      'chưa có ảnh',
+      'điện thoại',
+      'máy tính bảng',
+      'laptop',
+      'tai nghe',
+      'micrô',
+      'đồng hồ thông minh',
+      'củ sạc',
+      'cáp sạc',
+      'pin dự phòng',
+      'camera wi-fi',
+      'màn hình',
+      'vesa',
+      'ssd',
+      'thẻ nhớ',
+      'router',
+      'wi-fi',
+      'mesh',
+      'gaming',
+      'tay cầm',
+      'chân máy',
+      'quay phim',
+      'điện gia dụng',
+      'bếp từ',
+      'nồi chảo',
+      'trang trí nhà',
+      'bàn học',
+      'văn phòng',
+      'thể thao',
+      'dã ngoại',
+      'vali',
+      'hành lý',
+      'chăm sóc cá nhân',
+      'mẹ và bé',
+      'thú cưng',
+      'phụ kiện ô tô',
+      'dụng cụ sửa chữa',
+      'đầu vít',
+      'vệ sinh nhà cửa',
+      'thực phẩm đóng gói',
+      'đồ uống',
     ];
 
     const matchedTopics = specificTopics.filter((topic) =>
-      lower.includes(topic),
+      normalized.includes(' ' + normalizeKeywords(topic) + ' '),
     );
+    if (
+      /\b(nhan vien|staff)(?: kho)? (?:co the |co duoc )?mua hang\b/.test(
+        normalized,
+      ) &&
+      !matchedTopics.includes('nhân viên kho mua hàng')
+    ) {
+      matchedTopics.push('nhân viên kho mua hàng');
+    }
+    if (
+      /\b(hotline|cskh)\b/.test(normalized) &&
+      !matchedTopics.includes('chăm sóc khách hàng')
+    ) {
+      matchedTopics.push('chăm sóc khách hàng');
+    }
+    if (
+      normalized.includes(' hinh thuc thanh toan ') &&
+      !matchedTopics.includes('phương thức thanh toán')
+    ) {
+      matchedTopics.push('phương thức thanh toán');
+    }
+    if (
+      matchedTopics.includes('giao hàng') &&
+      !matchedTopics.includes('thời gian giao hàng') &&
+      /may ngay|bao nhieu ngay|bao lau/.test(normalized)
+    ) {
+      matchedTopics.push('thời gian giao hàng');
+    }
 
     if (matchedTopics.length === 0) {
       return [];
@@ -246,12 +373,14 @@ export class RetrievalService {
       const rows = await this.prisma.kbDocument.findMany({
         where: {
           isActive: true,
+          ...(docType ? { docType } : {}),
           OR: matchedTopics.flatMap((topic) => [
             { title: { contains: topic, mode: 'insensitive' as const } },
             { content: { contains: topic, mode: 'insensitive' as const } },
           ]),
         },
-        take: 10,
+        orderBy: [{ title: 'asc' }, { id: 'asc' }],
+        take: 120,
       });
 
       if (rows.length === 0) {

@@ -25,11 +25,63 @@ import type { InventorySummaryResponse } from '../../shared/types/admin';
 
 interface WarehouseStockChartProps {
   summary: InventorySummaryResponse | null;
+  variant?: 'admin' | 'staff';
 }
 
 const emptySubscribe = () => () => {};
 
-export const WarehouseStockChart: React.FC<WarehouseStockChartProps> = ({ summary }) => {
+function StaffWarehouseDistribution({
+  warehouses,
+}: {
+  warehouses: InventorySummaryResponse['warehouseDistribution'];
+}) {
+  if (warehouses.length === 0) {
+    return <p className="small text-secondary mb-0">Không có dữ liệu kho theo bộ lọc.</p>;
+  }
+
+  const maxStock = warehouses.reduce(
+    (max, warehouse) => Math.max(max, warehouse.totalAvailable + warehouse.totalReserved),
+    1,
+  );
+
+  return (
+    <ul className="list-unstyled d-grid gap-3 mb-0" aria-label="Phân bổ tồn kho theo kho">
+      {warehouses.map((warehouse) => (
+        <li key={warehouse.warehouseId}>
+          <div className="d-flex flex-wrap gap-2 small mb-2">
+            <strong>{warehouse.warehouseCode}</strong>
+            <span className="text-secondary">{warehouse.warehouseName}</span>
+          </div>
+          <div className="staff-stock-track" aria-hidden="true">
+            <span
+              className="staff-stock-available"
+              style={{ width: `${(warehouse.totalAvailable / maxStock) * 100}%` }}
+            />
+            <span
+              className="staff-stock-reserved"
+              style={{ width: `${(warehouse.totalReserved / maxStock) * 100}%` }}
+            />
+          </div>
+          <div className="d-flex flex-wrap gap-3 small text-secondary mt-2">
+            <span>
+              <span className="staff-stock-key staff-stock-available" aria-hidden="true" />
+              Khả dụng <strong>{warehouse.totalAvailable.toLocaleString('vi-VN')}</strong>
+            </span>
+            <span>
+              <span className="staff-stock-key staff-stock-reserved" aria-hidden="true" />
+              Giữ chỗ <strong>{warehouse.totalReserved.toLocaleString('vi-VN')}</strong>
+            </span>
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export const WarehouseStockChart: React.FC<WarehouseStockChartProps> = ({
+  summary,
+  variant = 'admin',
+}) => {
   const mounted = useSyncExternalStore(emptySubscribe, () => true, () => false);
 
   if (!summary) return null;
@@ -38,10 +90,8 @@ export const WarehouseStockChart: React.FC<WarehouseStockChartProps> = ({ summar
 
   const chartData = warehouseDistribution.map((item) => ({
     name: item.warehouseCode,
-    fullName: item.warehouseName,
     'Khả dụng': item.totalAvailable,
     'Giữ chỗ': item.totalReserved,
-    'Tổng tồn': item.totalStock,
   }));
 
   return (
@@ -51,8 +101,8 @@ export const WarehouseStockChart: React.FC<WarehouseStockChartProps> = ({ summar
         {/* KPI 1 */}
         <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-2xs">
           <div className="flex items-center justify-between text-slate-500 mb-2">
-            <span className="text-xs font-medium">Tổng SP</span>
-            <div className="p-1.5 bg-purple-50 text-purple-600 rounded-lg">
+            <span className="text-xs font-medium">Sản phẩm</span>
+            <div className="p-1.5 bg-indigo-50 text-indigo-700 rounded-lg">
               <Package className="w-4 h-4" />
             </div>
           </div>
@@ -69,7 +119,7 @@ export const WarehouseStockChart: React.FC<WarehouseStockChartProps> = ({ summar
             </div>
           </div>
           <div className="text-xl font-extrabold text-blue-700">
-            {kpis.totalStock.toLocaleString()}
+            {kpis.totalStock.toLocaleString('vi-VN')}
           </div>
           <span className="text-[10px] text-slate-400">
             {warehouseDistribution.length} kho trong phạm vi
@@ -85,7 +135,7 @@ export const WarehouseStockChart: React.FC<WarehouseStockChartProps> = ({ summar
             </div>
           </div>
           <div className="text-xl font-extrabold text-amber-600">
-            {kpis.totalReserved.toLocaleString()}
+            {kpis.totalReserved.toLocaleString('vi-VN')}
           </div>
           <span className="text-[10px] text-amber-600 font-medium">Đơn chờ thanh toán</span>
         </div>
@@ -131,84 +181,81 @@ export const WarehouseStockChart: React.FC<WarehouseStockChartProps> = ({ summar
 
       {/* Grid Biểu đồ & Thẻ kho */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Biểu đồ Recharts */}
-        <div className="lg:col-span-2 bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex flex-col justify-between">
-          <div className="flex items-center justify-between mb-4">
-            <div>
-              <h4 className="text-sm font-bold text-slate-800 flex items-center gap-2">
-                <TrendingUp className="w-4 h-4 text-purple-600" />
-                Phân bổ tồn kho theo từng kho hàng (FR-DASH-01)
-              </h4>
-              <p className="text-xs text-slate-500">
-                So sánh số lượng Khả dụng (Tím) và Đang giữ chỗ (Xanh) giữa các kho
-              </p>
-            </div>
-            <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-purple-50 text-purple-700 border border-purple-200">
-              3 Trung tâm phân phối
-            </span>
+        <div
+          className={`lg:col-span-2 bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex flex-col ${variant === 'admin' ? 'justify-between' : ''}`}
+        >
+          <div className="mb-3">
+            <h2 className="admin-panel-heading d-flex align-items-center gap-2">
+              <TrendingUp size={16} className="text-blue-700" aria-hidden="true" />
+              Phân bổ tồn kho theo kho
+            </h2>
           </div>
 
-          <div className="w-full h-64">
-            {mounted ? (
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart
-                  data={chartData}
-                  margin={{ top: 20, right: 30, left: 10, bottom: 5 }}
-                >
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
-                  <XAxis dataKey="name" tick={{ fontSize: 12, fill: '#64748b' }} />
-                  <YAxis tick={{ fontSize: 11, fill: '#64748b' }} />
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor: '#ffffff',
-                      borderRadius: '12px',
-                      border: '1px solid #e2e8f0',
-                      boxShadow: '0 4px 12px rgba(0,0,0,0.08)',
-                      fontSize: '12px',
-                    }}
-                  />
-                  <Legend wrapperStyle={{ fontSize: '12px', paddingTop: '8px' }} />
-                  <Bar
-                    dataKey="Khả dụng"
-                    fill="#7c3aed"
-                    radius={[6, 6, 0, 0]}
-                    maxBarSize={48}
-                  />
-                  <Bar
-                    dataKey="Giữ chỗ"
-                    fill="#0284c7"
-                    radius={[6, 6, 0, 0]}
-                    maxBarSize={48}
-                  />
-                </BarChart>
-              </ResponsiveContainer>
-            ) : (
-              <div className="w-full h-full flex items-center justify-center text-xs text-slate-400">
-                {mounted ? 'Không có dữ liệu kho theo bộ lọc' : 'Đang tải biểu đồ...'}
-              </div>
-            )}
-          </div>
+          {variant === 'staff' ? (
+            <StaffWarehouseDistribution warehouses={warehouseDistribution} />
+          ) : (
+            <div className="w-full h-64">
+              {mounted && chartData.length > 0 ? (
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={chartData}
+                    margin={{ top: 20, right: 30, left: 10, bottom: 5 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+                    <XAxis dataKey="name" tick={{ fontSize: 12, fill: '#64748b' }} />
+                    <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#64748b' }} />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: '#ffffff',
+                        borderRadius: '12px',
+                        border: '1px solid #e2e8f0',
+                        boxShadow: '0 4px 12px rgba(0,0,0,0.08)',
+                        fontSize: '12px',
+                      }}
+                    />
+                    <Legend wrapperStyle={{ fontSize: '12px', paddingTop: '8px' }} />
+                    <Bar
+                      dataKey="Khả dụng"
+                      fill="#1e40af"
+                      radius={[6, 6, 0, 0]}
+                      maxBarSize={48}
+                    />
+                    <Bar
+                      dataKey="Giữ chỗ"
+                      fill="#38bdf8"
+                      radius={[6, 6, 0, 0]}
+                      maxBarSize={48}
+                    />
+                  </BarChart>
+                </ResponsiveContainer>
+              ) : (
+                <div className="w-full h-full flex items-center justify-center text-xs text-slate-400">
+                  {mounted ? 'Không có dữ liệu kho theo bộ lọc' : 'Đang tải biểu đồ...'}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Danh sách kho và Top cảnh báo */}
         <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex flex-col justify-between">
           <div>
-            <h4 className="text-sm font-bold text-slate-800 flex items-center gap-2 mb-3">
-              <WarehouseIcon className="w-4 h-4 text-purple-600" />
-              Sức chứa & Trọng tải kho
-            </h4>
+            <h2 className="admin-panel-heading d-flex align-items-center gap-2 mb-3">
+              <WarehouseIcon size={16} className="text-blue-700" aria-hidden="true" />
+              Mức sử dụng kho
+            </h2>
             <div className="space-y-3.5">
               {warehouseDistribution.map((wh) => (
                 <div
                   key={wh.warehouseId}
                   className="p-3 rounded-xl bg-slate-50 border border-slate-200/70"
                 >
-                  <div className="flex items-center justify-between text-xs font-bold text-slate-800 mb-1">
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 text-xs font-bold text-slate-800 mb-1">
                     <span>{wh.warehouseCode}</span>
-                    <span className="text-purple-700">
+                    <span className="text-blue-800">
                       {wh.capacityRate === null
-                        ? 'Không giới hạn sức chứa'
-                        : `${wh.capacityRate.toLocaleString('vi-VN')}% dung lượng kho`}
+                        ? 'Không giới hạn'
+                        : `${wh.capacityRate.toLocaleString('vi-VN')}%`}
                     </span>
                   </div>
                   <div className="text-[11px] text-slate-500 mb-1.5 truncate">
@@ -218,19 +265,19 @@ export const WarehouseStockChart: React.FC<WarehouseStockChartProps> = ({ summar
                     <div className="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
                       <div
                         className={`h-full rounded-full transition-all duration-500 ${
-                          wh.capacityRate > 85
+                          wh.capacityRate > 100
                             ? 'bg-rose-500'
-                            : wh.capacityRate > 60
+                            : wh.capacityRate >= 85
                             ? 'bg-amber-500'
-                            : 'bg-purple-600'
+                            : 'bg-blue-700'
                         }`}
                         style={{ width: `${Math.min(100, wh.capacityRate)}%` }}
                       />
                     </div>
                   )}
-                  <div className="flex items-center justify-between text-[10px] text-slate-400 mt-1">
-                    <span>Tồn: {wh.totalStock.toLocaleString()} cái</span>
-                    <span>Khả dụng: {wh.totalAvailable.toLocaleString()} cái</span>
+                  <div className="text-[11px] text-slate-600 mt-1">
+                    Đang lưu {wh.occupiedStock.toLocaleString('vi-VN')}
+                    {wh.capacity !== null && ` / ${wh.capacity.toLocaleString('vi-VN')}`} sản phẩm
                   </div>
                 </div>
               ))}

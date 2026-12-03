@@ -26,6 +26,10 @@ export class PrismaService
   constructor() {
     const adapter = new PrismaPg({
       connectionString: process.env.DATABASE_URL as string,
+      onConnect: (client) => {
+        // Giữ tham số Date và dữ liệu timestamptz của Prisma trong cùng múi giờ.
+        return client.query("SET TIME ZONE 'UTC'") as unknown as void;
+      },
     });
 
     super({

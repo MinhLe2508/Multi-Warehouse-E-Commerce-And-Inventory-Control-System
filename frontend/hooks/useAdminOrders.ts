@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiGet, apiPatch, AuthError, extractErrorMessage } from '../shared/lib/apiClient';
 import { NEXT_STATUS } from '../shared/lib/format';
 import type { AdminOrder, OrderStatus, Warehouse } from '../shared/types/admin';
+import type { AdminPaymentSupport } from '../shared/types/paymentSupport';
 
 interface ApiAdminOrderItem {
   id: string;
@@ -16,11 +17,14 @@ interface ApiAdminOrderItem {
   lineTotal: string;
 }
 
-interface ApiAdminOrder {
+export interface ApiAdminOrder {
   id: string;
   orderCode: string;
   status: OrderStatus;
   grandTotal: string;
+  promotionCode?: string | null;
+  promotionDiscountTotal?: string;
+  shippingWarehouse?: Pick<Warehouse, 'id' | 'name' | 'code'> | null;
   shippingRecipient: string;
   shippingPhone: string;
   shippingAddress: string;
@@ -33,8 +37,11 @@ interface ApiAdminOrder {
   } | null;
   items: ApiAdminOrderItem[];
   payments: Array<{
-    method: 'MOCK_CARD' | 'MOCK_EWALLET' | 'COD';
+    method: AdminOrder['paymentMethod'];
+    status: NonNullable<AdminOrder['paymentStatus']>;
+    simulated?: boolean;
   }>;
+  paymentSupport?: AdminPaymentSupport | null;
   statusHistory: Array<{
     fromStatus: OrderStatus | null;
     toStatus: OrderStatus;
@@ -57,6 +64,7 @@ interface OrderFilters {
   from: string;
   to: string;
   q: string;
+  paymentSupport: 'ALL' | 'OPEN';
   page: number;
   limit: number;
 }
@@ -70,7 +78,7 @@ type OrdersSnapshot = {
   error: string | null;
 };
 
-function mapApiOrder(raw: ApiAdminOrder): AdminOrder {
+export function mapApiOrder(raw: ApiAdminOrder): AdminOrder {
   const warehouseSet = new Set<string>();
   const items = raw.items.map((item) => {
     const warehouseCode = item.warehouse?.code ?? '';
@@ -102,6 +110,9 @@ function mapApiOrder(raw: ApiAdminOrder): AdminOrder {
       address: raw.shippingAddress,
     },
     paymentMethod: raw.payments[0]?.method ?? 'MOCK_CARD',
+    paymentSimulated: raw.payments[0]?.simulated ?? false,
+    paymentStatus: raw.payments[0]?.status ?? null,
+    paymentSupport: raw.paymentSupport ?? null,
     items,
     history: raw.statusHistory.map((h) => ({
       fromStatus: h.fromStatus,
@@ -119,6 +130,7 @@ export function useAdminOrders(warehouseId: string) {
     from: '',
     to: '',
     q: '',
+    paymentSupport: 'ALL',
     page: 1,
     limit: 20,
   });
@@ -149,6 +161,7 @@ export function useAdminOrders(warehouseId: string) {
       if (filters.from) params.set('from', filters.from);
       if (filters.to) params.set('to', filters.to);
       if (filters.q.trim()) params.set('q', filters.q.trim());
+      if (filters.paymentSupport === 'OPEN') params.set('paymentSupport', 'OPEN');
 
       try {
         const data = await apiGet<ApiAdminOrdersResponse>(`/admin/orders?${params.toString()}`);
@@ -210,7 +223,8 @@ export function useAdminOrders(warehouseId: string) {
     async (
       orderId: string,
       targetStatus: 'SHIPPING' | 'DELIVERED',
-      note?: string
+      note?: string,
+      codCollected = false,
     ): Promise<boolean> => {
       if (isUpdating.current) return false;
       isUpdating.current = true;
@@ -221,6 +235,7 @@ export function useAdminOrders(warehouseId: string) {
         await apiPatch<ApiAdminOrder>(`/admin/orders/${orderId}/status`, {
           targetStatus,
           ...(note ? { note } : {}),
+          ...(codCollected ? { codCollected: true } : {}),
         });
         refreshOrders();
         return true;
@@ -249,7 +264,7 @@ export function useAdminOrders(warehouseId: string) {
       if (!currentOrder) return;
       const next = NEXT_STATUS[currentOrder.status];
       if (next !== 'SHIPPING' && next !== 'DELIVERED') return;
-      await updateStatus(orderId, next);
+      await updateStatus(orderId, next, undefined, next === 'DELIVERED' && currentOrder.paymentMethod === 'COD');
     },
     [current, updateStatus]
   );

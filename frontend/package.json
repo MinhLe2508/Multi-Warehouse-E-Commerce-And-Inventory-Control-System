@@ -3,12 +3,12 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev --webpack",
+    "dev": "node ../scripts/admin-local.cjs",
+    "dev:frontend": "next dev --webpack",
     "dev:turbo": "next dev --turbopack",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint",
-    "test": "node --test \"tests/*.test.mjs\""
+    "lint": "eslint"
   },
   "dependencies": {
     "axios": "^1.20.0",

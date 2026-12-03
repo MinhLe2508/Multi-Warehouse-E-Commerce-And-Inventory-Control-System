@@ -1,3 +1,5 @@
+import type { AdminPaymentSupport } from './paymentSupport';
+
 // Types khớp schema trong Documents/api/admin-api.openapi.yaml và ERD v1.0
 export type OrderStatus = 'PENDING_PAYMENT' | 'CONFIRMED' | 'SHIPPING' | 'DELIVERED' | 'CANCELLED';
 export type AlertLevel = 'WARNING' | 'CRITICAL';
@@ -25,7 +27,10 @@ export interface AdminOrder {
   id: string; orderCode: string; status: OrderStatus; customerName: string; grandTotal: number;
   warehouseCodes: string[]; createdAt: string; updatedAt: string;
   shipping: { recipient: string; phone: string; address: string };
-  paymentMethod: 'MOCK_CARD' | 'MOCK_EWALLET' | 'COD';
+  paymentMethod: 'MOCK_CARD' | 'MOCK_EWALLET' | 'COD' | 'BANK_TRANSFER';
+  paymentStatus: 'PENDING' | 'SUCCESS' | 'FAILED' | null;
+  paymentSimulated?: boolean;
+  paymentSupport: AdminPaymentSupport | null;
   items: AdminOrderItem[]; history: OrderHistoryItem[];
 }
 export interface RevenuePoint { date: string; revenue: number; orders: number }
@@ -67,6 +72,8 @@ export interface InventoryWarehouseStat {
   totalStock: number;
   totalReserved: number;
   totalAvailable: number;
+  capacity: number | null;
+  occupiedStock: number;
   capacityRate: number | null;
 }
 

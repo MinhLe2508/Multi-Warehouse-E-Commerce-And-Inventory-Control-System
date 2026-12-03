@@ -1,486 +1,592 @@
 'use client';
 
-import React, { useState, type FormEvent } from 'react';
-import { useCurrentAdminUser } from '../../hooks/useCurrentAdminUser';
-import { useAdminProducts, type AdminProductItem } from '../../hooks/useAdminProducts';
-import { formatVnd, formatTime } from '../../shared/lib/format';
 import {
-  Plus,
-  Edit2,
-  Trash2,
-  Eye,
-  EyeOff,
-  AlertTriangle,
-  CheckCircle2,
-  Search,
-  Package,
-} from 'lucide-react';
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from 'react';
+import Image from 'next/image';
+import { Plus, Search } from 'lucide-react';
+import { useAdminProducts } from '../../hooks/useAdminProducts';
+import { useCurrentAdminUser } from '../../hooks/useCurrentAdminUser';
+import {
+  createManagedProduct,
+  deleteManagedProduct,
+  updateManagedProduct,
+  type ManagedProduct,
+  type ProductFields,
+} from '../../shared/lib/adminProductsApi';
+import { extractErrorMessage } from '../../shared/lib/apiClient';
+import { formatVnd } from '../../shared/lib/format';
+import {
+  AdminDataTable,
+  AdminDialog,
+  AdminFeedback,
+  AdminPageFrame,
+  AdminPager,
+  RecordStatus,
+  RefreshButton,
+} from '../admin/operations/AdminUi';
+import ProductImage, { normalizeProductImageUrl } from './ProductImage';
+
+const MONEY_PATTERN = '[0-9]{1,12}(\\.[0-9]{1,2})?';
+const PERCENT_PATTERN = '([0-9]{1,2}(\\.[0-9]{1,2})?|100(\\.0{1,2})?)';
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
 export default function ManageProducts() {
   const { isAdmin } = useCurrentAdminUser();
-  const {
-    products,
-    loading,
-    error,
-    setError,
-    addProduct,
-    updateProduct,
-    toggleProductActive,
-    deleteProduct,
-  } = useAdminProducts();
+  const catalog = useAdminProducts();
+  const [editing, setEditing] = useState<ManagedProduct | 'new' | null>(null);
+  const [notice, setNotice] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [imagePreview, setImagePreview] = useState('');
+  const [selectedImage, setSelectedImage] = useState<{
+    file: File;
+    preview: string;
+  } | null>(null);
+  const [imageError, setImageError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const pending = useRef(false);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const current = editing === 'new' ? null : editing;
 
-  const [search, setSearch] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState('ALL');
-  const [editingProduct, setEditingProduct] = useState<AdminProductItem | 'new' | null>(null);
-  const [priceWarning, setPriceWarning] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (!selectedImage) return;
+    return () => URL.revokeObjectURL(selectedImage.preview);
+  }, [selectedImage]);
 
-  // Lọc sản phẩm
-  const filtered = products.filter(p => {
-    const matchSearch =
-      (p.name + p.sku).toLowerCase().includes(search.toLowerCase());
-    const matchCategory =
-      selectedCategory === 'ALL' || p.categoryName === selectedCategory;
-    return matchSearch && matchCategory;
-  });
+  function clearImageSelection() {
+    setSelectedImage(null);
+    setImageError('');
+    if (imageInputRef.current) imageInputRef.current.value = '';
+  }
 
-  const categories = Array.from(new Set(products.map(p => p.categoryName)));
-
-  // Xử lý submit form thêm/sửa
-  const handleSubmitForm = async (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const form = new FormData(e.currentTarget);
-
-    const sku = String(form.get('sku') || '').trim();
-    const name = String(form.get('name') || '').trim();
-    const categoryName = String(form.get('categoryName') || '').trim();
-    const costPrice = isAdmin ? Number(form.get('costPrice') || 0) : undefined;
-    const basePrice = Number(form.get('basePrice') || 0);
-    const discountPercent = Number(form.get('discountPercent') || 0);
-    const imageUrl = String(form.get('imageUrl') || '').trim();
-    const description = String(form.get('description') || '').trim();
-
-    // Validation
-    if (costPrice !== undefined && costPrice < 0) {
-      setError('Giá nhập không được nhỏ hơn 0.');
+  function selectImage(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.currentTarget.files?.[0];
+    if (!file) {
+      clearImageSelection();
       return;
     }
-    if (basePrice < 0) {
-      setError('Giá bán lẻ không được nhỏ hơn 0.');
+    if (file.size === 0 || file.size > MAX_IMAGE_BYTES) {
+      setSelectedImage(null);
+      setImageError(
+        file.size === 0 ? 'Tệp ảnh đang trống.' : 'Ảnh minh họa tối đa 5 MB.',
+      );
       return;
     }
-    if (discountPercent < 0 || discountPercent > 100) {
-      setError('Giảm giá phải nằm trong khoảng 0 - 100%.');
-      return;
-    }
+    setImageError('');
+    setSelectedImage({ file, preview: URL.createObjectURL(file) });
+  }
 
-    if (costPrice !== undefined && basePrice < costPrice) {
-      setPriceWarning('Lưu ý: Giá bán lẻ đang thấp hơn giá nhập.');
+  function closeEditor() {
+    if (pending.current) return;
+    setEditing(null);
+    setActionError('');
+    clearImageSelection();
+  }
+
+  function startEditing(target: ManagedProduct | 'new') {
+    setActionError('');
+    setNotice('');
+    clearImageSelection();
+    setEditing(target);
+    setImagePreview(target === 'new' ? '' : (target.imageUrl ?? ''));
+  }
+
+  async function runMutation(work: () => Promise<unknown>, success: string) {
+    if (pending.current) return;
+    pending.current = true;
+    setSaving(true);
+    setActionError('');
+    setNotice('');
+    try {
+      await work();
+      setEditing(null);
+      clearImageSelection();
+      setNotice(success);
+      catalog.refresh();
+    } catch (error: unknown) {
+      setActionError(
+        extractErrorMessage(error, 'Không lưu được thay đổi sản phẩm.'),
+      );
+    } finally {
+      pending.current = false;
+      setSaving(false);
+    }
+  }
+
+  function saveProduct(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (imageError) return;
+    const form = new FormData(event.currentTarget);
+    const text = (name: string) => String(form.get(name) ?? '').trim();
+    const imageInput = text('imageUrl');
+    const imageUrl = normalizeProductImageUrl(imageInput);
+    if (imageInput && !imageUrl) {
+      setActionError(
+        'Nhập đường dẫn ảnh bắt đầu bằng / hoặc URL ảnh HTTP(S) hợp lệ.',
+      );
+      return;
+    }
+    const fields: ProductFields = {
+      sku: text('sku'),
+      name: text('name'),
+      basePrice: text('basePrice'),
+      discountPercent: text('discountPercent') || '0',
+      imageUrl,
+      description: text('description') || null,
+    };
+    const costPrice = text('costPrice');
+    const categoryId = text('categoryId');
+
+    if (current) {
+      void runMutation(
+        () =>
+          updateManagedProduct(
+            current.id,
+            {
+              ...fields,
+              ...(categoryId && categoryId !== current.categoryId
+                ? { categoryId }
+                : {}),
+              ...(costPrice ? { costPrice } : {}),
+            },
+            selectedImage?.file,
+          ),
+        'Đã lưu sản phẩm.',
+      );
     } else {
-      setPriceWarning(null);
+      const slug = fields.sku
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '');
+      if (!slug || !categoryId) {
+        setActionError('Nhập SKU có chữ hoặc số và chọn danh mục.');
+        return;
+      }
+      void runMutation(
+        () =>
+          createManagedProduct(
+            { ...fields, slug, categoryId, costPrice },
+            selectedImage?.file,
+          ),
+        'Đã thêm sản phẩm.',
+      );
     }
+  }
 
-    if (editingProduct === 'new') {
-      await addProduct({
-        sku,
-        name,
-        slug: sku.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
-        categoryId: 'cat-default',
-        categoryName,
-        costPrice,
-        basePrice,
-        discountPercent,
-        imageUrl: imageUrl || null,
-        description: description || null,
-        isActive: true,
-      });
-      setNotice('Đã thêm sản phẩm mới thành công.');
-    } else if (editingProduct) {
-      await updateProduct(editingProduct.id, {
-        sku,
-        name,
-        categoryName,
-        costPrice,
-        basePrice,
-        discountPercent,
-        imageUrl: imageUrl || null,
-        description: description || null,
-      });
-      setNotice('Đã cập nhật sản phẩm.');
-    }
-
-    setEditingProduct(null);
-  };
-
-  const handleDelete = async (p: AdminProductItem) => {
-    if (!window.confirm(`Bạn có chắc chắn muốn xóa sản phẩm ${p.name} (${p.sku})?`)) {
-      return;
-    }
-    const res = await deleteProduct(p.id);
-    if (res.success) {
-      setNotice(`Đã xóa sản phẩm ${p.sku}.`);
-    }
-  };
-
-  const current = editingProduct && typeof editingProduct === 'object' ? editingProduct : null;
+  function removeProduct(product: ManagedProduct) {
+    if (!window.confirm(`Xóa sản phẩm ${product.sku}?`)) return;
+    void runMutation(
+      () => deleteManagedProduct(product.id),
+      `Đã xóa ${product.sku}.`,
+    );
+  }
 
   return (
-    <div className="container-fluid p-0">
-      {/* Header */}
-      <div className="d-flex flex-wrap align-items-center justify-content-between gap-3 mb-4">
-        <div>
-          <h1 className="h4 fw-bold mb-1 text-dark">Quản lý sản phẩm</h1>
-          <p className="text-secondary small mb-0">
-            {isAdmin
-              ? 'Toàn quyền thêm, chỉnh sửa, định giá gốc và ẩn/xóa sản phẩm.'
-              : 'Quyền xem danh mục và thông tin sản phẩm (không hiển thị giá nhập).'}
-          </p>
-        </div>
-
-        {isAdmin && (
-          <button
-            type="button"
-            onClick={() => {
-              setEditingProduct('new');
-              setPriceWarning(null);
-              setError(null);
-            }}
-            className="btn btn-primary d-flex align-items-center gap-1.5 px-3 py-2"
-            style={{ borderRadius: '8px', fontSize: '0.875rem' }}
-          >
-            <Plus size={16} />
-            <span>Thêm sản phẩm</span>
-          </button>
-        )}
-      </div>
-
-      {notice && (
-        <div className="alert alert-success alert-dismissible fade show small d-flex align-items-center justify-content-between mb-3" role="status">
-          <div className="d-flex align-items-center gap-2">
-            <CheckCircle2 size={16} />
-            <span>{notice}</span>
-          </div>
-          <button type="button" className="btn-close" onClick={() => setNotice(null)} />
-        </div>
-      )}
-
-      {error && (
-        <div className="alert alert-danger alert-dismissible fade show small d-flex align-items-center justify-content-between mb-3" role="alert">
-          <div className="d-flex align-items-center gap-2">
-            <AlertTriangle size={16} />
-            <span>{error}</span>
-          </div>
-          <button type="button" className="btn-close" onClick={() => setError(null)} />
-        </div>
-      )}
-
-      {/* Form Thêm / Sửa (CHỈ ADMIN) */}
-      {isAdmin && editingProduct && (
-        <div className="card shadow-sm border-0 mb-4" style={{ borderRadius: '12px', border: '1px solid #ede9fe' }}>
-          <div className="card-header bg-light py-3 border-bottom d-flex align-items-center justify-content-between">
-            <h5 className="card-title h6 fw-bold mb-0 text-dark">
-              {current ? `Sửa sản phẩm: ${current.sku}` : 'Thêm sản phẩm mới'}
-            </h5>
+    <AdminPageFrame
+      title="Sản phẩm"
+      description={
+        isAdmin
+          ? 'Quản lý danh mục, giá bán và hình ảnh hiển thị trên cửa hàng.'
+          : 'Tra cứu danh mục và giá niêm yết của sản phẩm.'
+      }
+      actions={
+        <>
+          <RefreshButton
+            onClick={catalog.refresh}
+            disabled={catalog.loading || saving}
+          />
+          {isAdmin && (
             <button
               type="button"
-              className="btn-close"
-              onClick={() => setEditingProduct(null)}
-              aria-label="Đóng"
-            />
-          </div>
+              className="btn btn-gradient-purple btn-sm admin-workspace-button"
+              disabled={saving}
+              onClick={() => startEditing('new')}
+            >
+              <Plus size={16} aria-hidden="true" /> Thêm sản phẩm
+            </button>
+          )}
+        </>
+      }
+    >
+      {notice && (
+        <div className="alert alert-success py-2 mb-0" role="status">
+          {notice}
+        </div>
+      )}
+      <AdminFeedback
+        error={(!editing && actionError) || catalog.categoryError || undefined}
+        retry={catalog.categoryError ? catalog.refresh : undefined}
+      />
 
-          <form onSubmit={handleSubmitForm} className="card-body p-4">
-            {priceWarning && (
-              <div className="alert alert-warning small d-flex align-items-center gap-2 mb-3">
-                <AlertTriangle size={16} />
-                <span>{priceWarning}</span>
+      {isAdmin && editing && (
+        <AdminDialog
+          key={current?.id ?? 'new'}
+          title={current ? `Sửa sản phẩm ${current.sku}` : 'Thêm sản phẩm'}
+          onClose={closeEditor}
+        >
+          <form onSubmit={saveProduct}>
+            {actionError && (
+              <div className="alert alert-danger py-2" role="alert">
+                {actionError}
               </div>
             )}
-
-            <div className="row g-3">
-              <div className="col-12 col-md-4">
-                <label className="form-label small fw-semibold text-secondary">Mã SKU</label>
-                <input
-                  name="sku"
-                  type="text"
-                  required
-                  defaultValue={current?.sku ?? ''}
-                  className="form-control form-control-sm"
-                  placeholder="Ví dụ: MWH-IP15-128"
-                />
-              </div>
-
-              <div className="col-12 col-md-5">
-                <label className="form-label small fw-semibold text-secondary">Tên sản phẩm</label>
-                <input
-                  name="name"
-                  type="text"
-                  required
-                  defaultValue={current?.name ?? ''}
-                  className="form-control form-control-sm"
-                  placeholder="Nhập tên sản phẩm đầy đủ"
-                />
-              </div>
-
-              <div className="col-12 col-md-3">
-                <label className="form-label small fw-semibold text-secondary">Danh mục</label>
-                <select
-                  name="categoryName"
-                  required
-                  defaultValue={current?.categoryName ?? categories[0] ?? 'Điện thoại & Tablet'}
-                  className="form-select form-select-sm"
-                >
-                  {categories.map(c => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Giá nhập (CHỈ ADMIN THẤY) */}
-              <div className="col-12 col-md-4">
-                <label className="form-label small fw-semibold text-secondary">
-                  Giá nhập (VNĐ) <span className="text-primary">· Chỉ Admin</span>
+            <fieldset disabled={saving}>
+              <div className="row g-3">
+                <label className="col-12 col-md-4">
+                  SKU
+                  <input
+                    name="sku"
+                    className="form-control"
+                    defaultValue={current?.sku}
+                    pattern={String.raw`[A-Za-z0-9_\-]+`}
+                    maxLength={64}
+                    required
+                  />
                 </label>
-                <input
-                  name="costPrice"
-                  type="number"
-                  min="0"
-                  step="1000"
-                  required
-                  defaultValue={current?.costPrice ?? 0}
-                  className="form-control form-control-sm"
-                  placeholder="Giá vốn"
-                />
+                <label className="col-12 col-md-8">
+                  Tên sản phẩm
+                  <input
+                    name="name"
+                    className="form-control"
+                    defaultValue={current?.name}
+                    maxLength={255}
+                    required
+                  />
+                </label>
+                <label className="col-12 col-md-6">
+                  Danh mục
+                  <select
+                    name="categoryId"
+                    className="form-select"
+                    defaultValue={current?.categoryId ?? ''}
+                    required={!current}
+                  >
+                    <option value="" disabled={Boolean(current?.categoryId)}>
+                      Chọn danh mục
+                    </option>
+                    {current?.category &&
+                      !catalog.categories.some(
+                        ({ id }) => id === current.categoryId,
+                      ) && (
+                        <option value={current.category.id}>
+                          {current.category.name} (hiện tại)
+                        </option>
+                      )}
+                    {catalog.categories.map(({ id, name }) => (
+                      <option key={id} value={id}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="col-12 col-md-6">
+                  Giảm giá (%)
+                  <input
+                    name="discountPercent"
+                    className="form-control"
+                    inputMode="decimal"
+                    pattern={PERCENT_PATTERN}
+                    defaultValue={current?.discountPercent ?? '0'}
+                  />
+                </label>
+                <label className="col-12 col-md-6">
+                  Giá vốn (VND)
+                  <input
+                    name="costPrice"
+                    className="form-control"
+                    inputMode="decimal"
+                    pattern={MONEY_PATTERN}
+                    defaultValue={current?.costPrice ?? ''}
+                    required={!current}
+                  />
+                </label>
+                <label className="col-12 col-md-6">
+                  Giá bán (VND)
+                  <input
+                    name="basePrice"
+                    className="form-control"
+                    inputMode="decimal"
+                    pattern={MONEY_PATTERN}
+                    defaultValue={current?.basePrice}
+                    required
+                  />
+                </label>
+                <div className="col-12">
+                  <div className="d-flex align-items-start gap-3">
+                    <div className="admin-catalog-image admin-catalog-image-preview">
+                      {selectedImage ? (
+                        <Image
+                          src={selectedImage.preview}
+                          alt="Xem trước ảnh sản phẩm"
+                          fill
+                          sizes="82px"
+                          unoptimized
+                        />
+                      ) : (
+                        <ProductImage
+                          src={imagePreview}
+                          alt="Xem trước ảnh sản phẩm"
+                          fill
+                          sizes="82px"
+                        />
+                      )}
+                    </div>
+                    <div className="flex-grow-1 min-w-0">
+                      <label
+                        htmlFor="product-image-file"
+                        className="form-label"
+                      >
+                        Chọn ảnh từ máy
+                      </label>
+                      <input
+                        id="product-image-file"
+                        ref={imageInputRef}
+                        type="file"
+                        className="form-control"
+                        accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
+                        onChange={selectImage}
+                        aria-invalid={Boolean(imageError)}
+                        aria-describedby={
+                          imageError
+                            ? 'product-image-error'
+                            : 'product-image-help'
+                        }
+                      />
+                      <div id="product-image-help" className="form-text">
+                        PNG, JPG hoặc WebP, tối đa 5 MB. Ảnh được tải lên khi
+                        lưu sản phẩm.
+                      </div>
+                      {imageError && (
+                        <div
+                          id="product-image-error"
+                          className="form-text text-danger"
+                          role="alert"
+                        >
+                          {imageError}
+                        </div>
+                      )}
+                      {(selectedImage || imageError) && (
+                        <button
+                          type="button"
+                          className="btn btn-link btn-sm px-0 mt-1"
+                          onClick={clearImageSelection}
+                        >
+                          Bỏ ảnh đã chọn
+                        </button>
+                      )}
+                      <details className="mt-2">
+                        <summary className="small">Dùng đường dẫn ảnh</summary>
+                        <label
+                          htmlFor="product-image-url"
+                          className="visually-hidden"
+                        >
+                          Đường dẫn ảnh
+                        </label>
+                        <input
+                          id="product-image-url"
+                          name="imageUrl"
+                          className="form-control mt-2"
+                          defaultValue={current?.imageUrl ?? ''}
+                          placeholder="/products/iphone18duo.webp"
+                          disabled={Boolean(selectedImage)}
+                          onBlur={(event) =>
+                            setImagePreview(event.currentTarget.value)
+                          }
+                          maxLength={500}
+                        />
+                      </details>
+                    </div>
+                  </div>
+                </div>
+                <label className="col-12">
+                  Mô tả
+                  <textarea
+                    name="description"
+                    className="form-control"
+                    defaultValue={current?.description ?? ''}
+                    rows={3}
+                    maxLength={5000}
+                  />
+                </label>
               </div>
-
-              <div className="col-12 col-md-4">
-                <label className="form-label small fw-semibold text-secondary">Giá bán lẻ niêm yết (VNĐ)</label>
-                <input
-                  name="basePrice"
-                  type="number"
-                  min="0"
-                  step="1000"
-                  required
-                  defaultValue={current?.basePrice ?? 0}
-                  className="form-control form-control-sm"
-                  placeholder="Giá bán lẻ"
-                />
+              <div className="d-flex gap-2 mt-3">
+                <button
+                  type="submit"
+                  className="btn btn-gradient-purple admin-workspace-button"
+                  disabled={Boolean(imageError)}
+                >
+                  {saving ? 'Đang lưu…' : 'Lưu sản phẩm'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outline-secondary btn-sm"
+                  onClick={closeEditor}
+                >
+                  Hủy
+                </button>
               </div>
-
-              <div className="col-12 col-md-4">
-                <label className="form-label small fw-semibold text-secondary">Giảm giá (%)</label>
-                <input
-                  name="discountPercent"
-                  type="number"
-                  min="0"
-                  max="100"
-                  defaultValue={current?.discountPercent ?? 0}
-                  className="form-control form-control-sm"
-                  placeholder="0 - 100"
-                />
-              </div>
-
-              <div className="col-12 col-md-6">
-                <label className="form-label small fw-semibold text-secondary">URL hình ảnh (tùy chọn)</label>
-                <input
-                  name="imageUrl"
-                  type="url"
-                  defaultValue={current?.imageUrl ?? ''}
-                  className="form-control form-control-sm"
-                  placeholder="https://..."
-                />
-              </div>
-
-              <div className="col-12 col-md-6">
-                <label className="form-label small fw-semibold text-secondary">Mô tả ngắn</label>
-                <input
-                  name="description"
-                  type="text"
-                  defaultValue={current?.description ?? ''}
-                  className="form-control form-control-sm"
-                  placeholder="Thông số, tính năng chính"
-                />
-              </div>
-            </div>
-
-            <div className="d-flex justify-content-end gap-2 mt-4 pt-3 border-top">
-              <button
-                type="button"
-                onClick={() => setEditingProduct(null)}
-                className="btn btn-outline-secondary btn-sm px-3"
-              >
-                Hủy
-              </button>
-              <button
-                type="submit"
-                className="btn btn-primary btn-sm px-4"
-              >
-                {current ? 'Lưu thay đổi' : 'Thêm mới'}
-              </button>
-            </div>
+            </fieldset>
           </form>
-        </div>
+        </AdminDialog>
       )}
 
-      {/* Bộ lọc tìm kiếm */}
-      <div className="d-flex flex-wrap gap-2 mb-3">
-        <div className="input-group input-group-sm" style={{ maxWidth: '300px' }}>
-          <span className="input-group-text bg-white border-end-0">
-            <Search size={14} className="text-secondary" />
+      <div className="admin-workspace-panel admin-workspace-filters">
+        <label className="admin-workspace-search">
+          <span>Tìm sản phẩm</span>
+          <span className="position-relative d-block">
+            <Search
+              size={16}
+              className="admin-workspace-search-icon"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              className="form-control"
+              placeholder="Nhập tên hoặc SKU"
+              maxLength={200}
+              value={catalog.search}
+              onChange={(event) => catalog.setSearch(event.target.value)}
+            />
           </span>
-          <input
-            type="search"
-            value={search}
-            onChange={e => setSearch(e.target.value)}
-            placeholder="Tìm theo tên hoặc SKU…"
-            className="form-control border-start-0"
-            aria-label="Tìm sản phẩm"
-          />
-        </div>
-
-        <select
-          value={selectedCategory}
-          onChange={e => setSelectedCategory(e.target.value)}
-          className="form-select form-select-sm"
-          style={{ maxWidth: '200px' }}
-          aria-label="Lọc theo danh mục"
-        >
-          <option value="ALL">Tất cả danh mục</option>
-          {categories.map(c => (
-            <option key={c} value={c}>
-              {c}
-            </option>
-          ))}
-        </select>
+        </label>
+        <label>
+          <span>Danh mục</span>
+          <select
+            className="form-select"
+            value={catalog.categoryId}
+            onChange={(event) => catalog.setCategoryId(event.target.value)}
+          >
+            <option value="">Tất cả danh mục</option>
+            {catalog.categories.map(({ id, name }) => (
+              <option key={id} value={id}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
       </div>
 
-      {/* Bảng sản phẩm */}
-      {loading ? (
-        <p className="text-secondary small">Đang tải sản phẩm…</p>
-      ) : filtered.length === 0 ? (
-        <div className="card p-5 text-center text-secondary small bg-white border">
-          <Package size={32} className="mx-auto mb-2 text-muted" />
-          Không tìm thấy sản phẩm nào phù hợp.
-        </div>
-      ) : (
-        <div className="table-responsive bg-white rounded-3 border shadow-sm" style={{ borderColor: '#ede9fe' }}>
-          <table className="table table-hover align-middle mb-0 text-sm">
-            <thead style={{ backgroundColor: '#faf5ff' }}>
-              <tr className="text-secondary small fw-semibold">
-                <th className="px-3 py-2.5" style={{ width: '60px' }}>Ảnh</th>
-                <th className="px-3 py-2.5">SKU / Tên sản phẩm</th>
-                <th className="px-3 py-2.5">Danh mục</th>
-                {isAdmin && <th className="px-3 py-2.5 text-end text-primary">Giá nhập</th>}
-                <th className="px-3 py-2.5 text-end">Giá bán lẻ</th>
-                <th className="px-3 py-2.5 text-center">Giảm giá</th>
-                <th className="px-3 py-2.5 text-center">Trạng thái</th>
-                <th className="px-3 py-2.5 text-secondary">Ngày tạo</th>
-                {isAdmin && <th className="px-3 py-2.5 text-center">Thao tác</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.map(p => (
-                <tr key={p.id}>
-                  <td className="px-3 py-2">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={p.imageUrl || 'https://via.placeholder.com/40'}
-                      alt={p.name}
-                      className="rounded object-fit-cover"
-                      style={{ width: '40px', height: '40px' }}
-                    />
-                  </td>
-                  <td className="px-3 py-2">
-                    <div className="fw-semibold text-dark">{p.name}</div>
-                    <code className="text-muted" style={{ fontSize: '0.75rem' }}>
-                      {p.sku}
-                    </code>
-                  </td>
-                  <td className="px-3 py-2">
-                    <span className="badge bg-light text-secondary border small">
-                      {p.categoryName}
-                    </span>
-                  </td>
-                  {/* Cột giá nhập - CHỈ RENDER CHO ADMIN (T8) */}
-                  {isAdmin && (
-                    <td className="px-3 py-2 text-end fw-semibold text-primary">
-                      {p.costPrice !== undefined && p.costPrice !== null
-                        ? formatVnd(p.costPrice)
-                        : '—'}
-                    </td>
-                  )}
-                  <td className="px-3 py-2 text-end fw-semibold text-dark">
-                    {formatVnd(p.basePrice)}
-                  </td>
-                  <td className="px-3 py-2 text-center">
-                    {p.discountPercent > 0 ? (
-                      <span className="badge bg-danger-subtle text-danger small">
-                        -{p.discountPercent}%
-                      </span>
-                    ) : (
-                      <span className="text-muted small">0%</span>
-                    )}
-                  </td>
-                  <td className="px-3 py-2 text-center">
-                    {p.isActive ? (
-                      <span className="badge bg-success-subtle text-success small">
-                        Đang bán
-                      </span>
-                    ) : (
-                      <span className="badge bg-secondary-subtle text-secondary small">
-                        Đã ẩn
-                      </span>
-                    )}
-                  </td>
-                  <td className="px-3 py-2 text-secondary" style={{ fontSize: '0.8rem' }}>
-                    {formatTime(p.createdAt)}
-                  </td>
-                  {/* Các nút thao tác - CHỈ RENDER CHO ADMIN (T8) */}
-                  {isAdmin && (
-                    <td className="px-3 py-2 text-center">
-                      <div className="d-flex align-items-center justify-content-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => toggleProductActive(p.id)}
-                          className="btn btn-outline-secondary btn-sm p-1.5"
-                          title={p.isActive ? 'Ẩn sản phẩm' : 'Hiện sản phẩm'}
-                          style={{ borderRadius: '6px' }}
-                        >
-                          {p.isActive ? <EyeOff size={14} /> : <Eye size={14} />}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingProduct(p);
-                            setPriceWarning(null);
-                            setError(null);
-                          }}
-                          className="btn btn-outline-primary btn-sm p-1.5"
-                          title="Sửa sản phẩm"
-                          style={{ borderRadius: '6px' }}
-                        >
-                          <Edit2 size={14} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDelete(p)}
-                          className="btn btn-outline-danger btn-sm p-1.5"
-                          title="Xóa sản phẩm"
-                          style={{ borderRadius: '6px' }}
-                        >
-                          <Trash2 size={14} />
-                        </button>
+      <div className="admin-workspace-panel overflow-hidden">
+        {catalog.loading || catalog.error ? (
+          <AdminFeedback
+            loading={catalog.loading}
+            error={catalog.error}
+            retry={catalog.refresh}
+          />
+        ) : (
+          <>
+            <AdminDataTable<ManagedProduct>
+              rows={catalog.products}
+              empty="Không có sản phẩm khớp bộ lọc."
+              columns={[
+                {
+                  heading: 'Sản phẩm',
+                  render: (product) => (
+                    <div className="admin-catalog-product">
+                      <div className="admin-catalog-image">
+                        <ProductImage src={product.imageUrl} alt="" fill />
                       </div>
-                    </td>
-                  )}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </div>
+                      <div>
+                        <div className="fw-semibold">{product.name}</div>
+                        <div className="admin-record-meta text-nowrap">
+                          {product.sku}
+                        </div>
+                      </div>
+                    </div>
+                  ),
+                },
+                {
+                  heading: 'Danh mục',
+                  render: (product) =>
+                    product.category?.name ?? 'Chưa phân loại',
+                },
+                ...(isAdmin
+                  ? [
+                      {
+                        heading: 'Giá vốn',
+                        className: 'text-end text-nowrap admin-catalog-price',
+                        render: (product: ManagedProduct) =>
+                          product.costPrice == null
+                            ? '—'
+                            : formatVnd(Number(product.costPrice)),
+                      },
+                    ]
+                  : []),
+                {
+                  heading: 'Giá niêm yết',
+                  className:
+                    'text-end text-nowrap fw-semibold admin-catalog-price',
+                  render: (product) => formatVnd(Number(product.basePrice)),
+                },
+                {
+                  heading: 'Trạng thái',
+                  render: (product) => (
+                    <RecordStatus
+                      label={product.isActive ? 'Đang bán' : 'Ngừng bán'}
+                      tone={product.isActive ? 'good' : 'neutral'}
+                    />
+                  ),
+                },
+                ...(isAdmin
+                  ? [
+                      {
+                        heading: 'Thao tác',
+                        render: (product: ManagedProduct) => (
+                          <div className="d-flex gap-1 text-nowrap">
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-outline-primary"
+                              disabled={saving}
+                              aria-label={`Sửa ${product.name}`}
+                              onClick={() => startEditing(product)}
+                            >
+                              Sửa
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-outline-secondary"
+                              disabled={saving}
+                              onClick={() =>
+                                void runMutation(
+                                  () =>
+                                    updateManagedProduct(product.id, {
+                                      isActive: !product.isActive,
+                                    }),
+                                  'Đã lưu trạng thái sản phẩm.',
+                                )
+                              }
+                            >
+                              {product.isActive ? 'Ngừng bán' : 'Mở bán'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-outline-danger"
+                              disabled={saving}
+                              aria-label={`Xóa ${product.name}`}
+                              onClick={() => removeProduct(product)}
+                            >
+                              Xóa
+                            </button>
+                          </div>
+                        ),
+                      },
+                    ]
+                  : []),
+              ]}
+            />
+            <AdminPager
+              total={catalog.total}
+              page={catalog.page}
+              totalPages={catalog.totalPages}
+              onChange={catalog.setPage}
+            />
+          </>
+        )}
+      </div>
+    </AdminPageFrame>
   );
 }

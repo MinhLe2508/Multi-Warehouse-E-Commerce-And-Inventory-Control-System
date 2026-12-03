@@ -2,7 +2,7 @@
   PasswordChangedGuard chặn tài khoản CHƯA ĐỔI MẬT KHẨU LẦN ĐẦU (mustChangePassword = true)
   gọi các API nghiệp vụ của khách (Orders, Payments, ...).
 
-  Theo docs/api/stock-reservation-contract.md mục 9: phiên dùng để đổi mật khẩu lần đầu chưa
+  Phiên dùng để đổi mật khẩu lần đầu chưa
   đủ quyền tạo đơn, giữ chỗ hay thanh toán -> HTTP 403 PASSWORD_CHANGE_REQUIRED, và phải
   chặn TRƯỚC mọi thao tác giữ chỗ.
 

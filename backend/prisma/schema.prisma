@@ -59,6 +59,13 @@ enum PaymentMethod {
   MOCK_CARD // Giả lập thanh toán thẻ
   MOCK_EWALLET // Giả lập thanh toán ví điện tử
   COD // Thanh toán khi nhận hàng
+  BANK_TRANSFER // VietQR theo đơn
+}
+
+enum PaymentSupportStatus {
+  OPEN
+  CONFIRMED
+  CLOSED
 }
 
 // Mức độ nghiêm trọng của cảnh báo tồn kho thấp
@@ -127,6 +134,7 @@ model User {
   username String @unique @db.VarChar(100)
 
   mustChangePassword Boolean @default(true) @map("must_change_password")
+  sessionVersion Int @default(0) @map("session_version")
 
   // Null = Email chưa được xác thực.
   // Có giá trị = Thời điểm Email được xác thực thành công.
@@ -148,11 +156,32 @@ model User {
   resolvedAlerts      StockAlert[] // Các cảnh báo tồn kho được đóng nhờ thao tác của User này (thường là ADMIN nhập hàng)
   chatSessions        ChatSession[] // Các phiên chat với AI Chatbot của User này
   notifications       Notification[] // Thông báo in-app của User
+  favoriteAddresses   FavoriteAddress[]
+  promotionClaims     PromotionClaim[]
+  warehouseAssignments WarehouseStaffAssignment[]
+  roleChangesReceived UserRoleChange[] @relation("RoleChangeSubject")
+  roleChangesPerformed UserRoleChange[] @relation("RoleChangeActor")
 
   // Index trên "role" giúp truy vấn nhanh "lấy hết ADMIN" hoặc "lấy hết WAREHOUSE_STAFF"
   // Ví dụ: Màn hình quản lý phân quyền của Admin
   @@index([role])
   @@map("users") // Tên bảng thực tế trong Postgres
+}
+
+model UserRoleChange {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  actorId   String   @map("actor_id") @db.Uuid
+  fromRole  UserRole @map("from_role")
+  toRole    UserRole @map("to_role")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  user  User @relation("RoleChangeSubject", fields: [userId], references: [id], onDelete: Restrict)
+  actor User @relation("RoleChangeActor", fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@index([userId, createdAt])
+  @@index([actorId])
+  @@map("user_role_changes")
 }
 
 // Lưu các refresh token đã phát hành — Phục vụ cơ chế "làm mới" access token (JWT ngắn hạn) mà không cần người dùng đăng nhập lại liên tục
@@ -193,6 +222,7 @@ model Category {
   parent   Category?  @relation("CategoryTree", fields: [parentId], references: [id], onDelete: SetNull)
   children Category[] @relation("CategoryTree")
   products Product[]
+  promotionCategories PromotionCategory[]
 
   @@index([parentId])
   @@map("categories")
@@ -250,9 +280,26 @@ model Warehouse {
 
   inventory  Inventory[]
   orderItems OrderItem[] // Lưu lại kho hàng đã xuất hàng cho từng đơn hàng (Truy vết)
+  requestedOrders Order[]
+  favoriteAddresses FavoriteAddress[]
+  staffAssignments WarehouseStaffAssignment[]
+  notifications Notification[]
 
   @@index([region])
   @@map("warehouses")
+}
+
+model WarehouseStaffAssignment {
+  userId      String @map("user_id") @db.Uuid
+  warehouseId String @map("warehouse_id") @db.Uuid
+  assignedAt  DateTime @default(now()) @map("assigned_at") @db.Timestamptz
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  warehouse Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+
+  @@id([userId, warehouseId])
+  @@index([warehouseId])
+  @@map("warehouse_staff_assignments")
 }
 
 // BẢNG TRUNG TÂM KIỂM SOÁT TOÀN BỘ HỆ THỐNG
@@ -270,7 +317,7 @@ model Inventory {
   availableStock Int @map("available_stock")
 
   threshold Int? // Ngưỡng cảnh báo low-stock RIENG cho dòng này; Null = Dùng defaultLowStockThreshold của Warehouse
-  version   Int  @default(0) // Dự phòng cho optimistic locking (Lớp bảo vệ bổ sung, xem trigger trong ddl.sql)
+  version   Int  @default(0) // Trigger trong migration manual_constraints_and_functions cập nhật version cho optimistic locking.
 
   lastRestockedAt DateTime? @map("last_restocked_at") @db.Timestamptz
   createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz
@@ -369,6 +416,65 @@ model CartItem {
 // =============================================================================
 
 // Bảng đơn hàng — "snapshot" tại thời điểm đặt hàng
+model FavoriteAddress {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  label       String   @db.VarChar(80)
+  recipient   String   @db.VarChar(150)
+  phone       String   @db.VarChar(20)
+  address     String   @db.VarChar(500)
+  warehouseId String?  @map("warehouse_id") @db.Uuid
+  isDefault   Boolean  @default(false) @map("is_default")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  warehouse Warehouse? @relation(fields: [warehouseId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@map("favorite_addresses")
+}
+
+model Promotion {
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code      String    @unique @db.VarChar(5)
+  name      String    @db.VarChar(150)
+  percent   Int
+  allCategories Boolean @map("all_categories")
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz
+
+  categories PromotionCategory[]
+  claims     PromotionClaim[]
+  orders     Order[]
+
+  @@index([deletedAt, expiresAt])
+  @@map("promotions")
+}
+
+model PromotionCategory {
+  promotionId String @map("promotion_id") @db.Uuid
+  categoryId  String @map("category_id") @db.Uuid
+  promotion   Promotion @relation(fields: [promotionId], references: [id], onDelete: Cascade)
+  category    Category  @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@id([promotionId, categoryId])
+  @@index([categoryId])
+  @@map("promotion_categories")
+}
+
+model PromotionClaim {
+  userId      String   @map("user_id") @db.Uuid
+  promotionId String   @map("promotion_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  promotion   Promotion @relation(fields: [promotionId], references: [id], onDelete: Cascade)
+
+  @@id([userId, promotionId])
+  @@index([promotionId])
+  @@map("promotion_claims")
+}
+
 model Order {
   id        String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   orderCode String @unique @map("order_code") @db.VarChar(32) // Mã đơn hàng, để khách đọc và tra cứu
@@ -389,6 +495,10 @@ model Order {
   shippingPhone     String  @map("shipping_phone") @db.VarChar(20)
   shippingAddress   String  @map("shipping_address") @db.VarChar(500)
   shippingRegion    String? @map("shipping_region") @db.VarChar(100)
+  shippingWarehouseId String? @map("shipping_warehouse_id") @db.Uuid
+  promotionId          String? @map("promotion_id") @db.Uuid
+  promotionCode        String? @map("promotion_code") @db.VarChar(5)
+  promotionDiscountTotal Decimal @default(0) @map("promotion_discount_total") @db.Decimal(14, 2)
 
   // Thời điểm các StockReservation của đơn này sẽ hết hạn nếu chưa thanh tóan xong
   reservationExpiresAt DateTime? @map("reservation_expires_at") @db.Timestamptz
@@ -402,6 +512,8 @@ model Order {
 
   // onDelete: Restrict, không cho xóa User nếu còn Order liên quan (lịch sử đơn hàng phải được giữ lại vì lý do kế toán/kiểm toán)
   user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  shippingWarehouse Warehouse? @relation(fields: [shippingWarehouseId], references: [id], onDelete: Restrict)
+  promotion Promotion? @relation(fields: [promotionId], references: [id], onDelete: Restrict)
 
   items         OrderItem[]
   reservations  StockReservation[]
@@ -410,6 +522,8 @@ model Order {
 
   @@index([userId, createdAt]) // Lấy danh sách đơn của 1 khách, mới nhất trước
   @@index([status, createdAt]) // Báo cáo doanh thu, số đơn theo khoảng thời gian và trạng thái
+  @@index([shippingWarehouseId, createdAt])
+  @@index([promotionId])
   @@map("orders")
 }
 
@@ -444,6 +558,7 @@ model OrderItem {
 
   @@index([orderId])
   @@index([productId])
+  @@index([warehouseId, orderId])
   @@map("order_items")
 }
 
@@ -493,6 +608,7 @@ model OrderStatusHistory {
   actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
 
   @@index([orderId, createdAt])
+  @@index([toStatus, createdAt])
   @@map("order_status_history")
 }
 
@@ -524,10 +640,48 @@ model Payment {
 
   // onDelete: Restrict, lịch sử thanh toán không được xóa cùng Order
   order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  bankReceipts BankTransferReceipt[]
+  supportRequest PaymentSupportRequest?
 
   @@index([orderId])
   @@index([status])
   @@map("payments")
+}
+
+model PaymentSupportRequest {
+  paymentId      String               @id @map("payment_id") @db.Uuid
+  status         PaymentSupportStatus @default(OPEN)
+  bankReference  String?              @map("bank_reference") @db.VarChar(100)
+  createdAt      DateTime             @default(now()) @map("created_at") @db.Timestamptz
+  resolvedAt     DateTime?            @map("resolved_at") @db.Timestamptz
+  resolvedById   String?              @map("resolved_by_id") @db.Uuid
+  resolutionNote String?              @map("resolution_note") @db.VarChar(300)
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+
+  @@index([status, createdAt])
+  @@map("payment_support_requests")
+}
+
+// Biên nhận tiền vào, kể cả tiền đến muộn hoặc sai số tiền của đơn.
+model BankTransferReceipt {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  paymentId     String   @map("payment_id") @db.Uuid
+  bankBin       String   @default("970436") @map("bank_bin") @db.VarChar(6)
+  accountNumber String   @map("account_number") @db.VarChar(19)
+  bankReference String?  @map("bank_reference") @db.VarChar(100)
+  providerId    String?  @unique @map("provider_id") @db.VarChar(48)
+  receivedAt    DateTime @map("received_at") @db.Timestamptz
+  amount        Decimal  @db.Decimal(14, 2)
+  issue         String?  @db.VarChar(32) // null nếu khoản tiền đã xác nhận đơn
+  actorId       String?  @map("actor_id") @db.Uuid
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+
+  @@unique([bankBin, accountNumber, bankReference], map: "bank_transfer_receipts_bank_account_reference_key")
+  @@index([paymentId, receivedAt])
+  @@map("bank_transfer_receipts")
 }
 
 // =============================================================================
@@ -680,11 +834,13 @@ enum NotificationType {
   LOW_STOCK        // Cảnh báo tồn kho thấp (từ StockAlert)
   ORDER_UPDATE     // Cập nhật trạng thái đơn hàng
   SYSTEM           // Thông báo hệ thống chung
+  PROMOTION        // Mã khuyến mãi trên cửa hàng
 }
 /// Thông báo in-app cho người dùng
 model Notification {
   id        BigInt @id @default(autoincrement())
   userId    String           @map("user_id") @db.Uuid
+  warehouseId String? @map("warehouse_id") @db.Uuid
   type      NotificationType
   title     String           @db.VarChar(255)
   body      String           @db.Text
@@ -695,7 +851,9 @@ model Notification {
   readAt    DateTime? @map("read_at") @db.Timestamptz
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  warehouse Warehouse? @relation(fields: [warehouseId], references: [id], onDelete: SetNull)
   @@index([userId, isRead, createdAt])
   @@index([referenceType, referenceId])
+  @@index([warehouseId])
   @@map("notifications")
 }

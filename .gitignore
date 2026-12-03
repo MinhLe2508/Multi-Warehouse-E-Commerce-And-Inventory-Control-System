@@ -1,6 +1,7 @@
 node_modules/
 dist/
 .next/
+.next-sepay-test/
 coverage/
 .env
 .env.*
@@ -11,3 +12,10 @@ coverage/
 tmp/
 outputs/
 backend/tmp/
+backend/uploads/
+frontend/public/products/uploads/
+
+load-tests/.generated/
+load-tests/test-data.json
+load-tests/test-data.json.*.tmp
+backend/test/load-test/test-data.json

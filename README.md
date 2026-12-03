@@ -1,115 +1,276 @@
-# Hệ Thống Thương Mại Điện Tử & Kiểm Soát Tồn Kho Đa Kho (Multi-Warehouse E-Commerce & Inventory Control System)
+# MultiMart — Thương mại điện tử và quản lý tồn kho đa kho
 
-Hệ thống thương mại điện tử đa kho hàng (Bắc - Trung - Nam) hỗ trợ định tuyến kho tự động theo khu vực giao hàng, giữ chỗ tồn kho nguyên tử chống bán vượt tồn (`Zero Oversell` với Pessimistic Locking `SELECT ... FOR UPDATE`), cảnh báo tồn kho thấp thời gian thực qua Redis Pub/Sub & Socket.IO, và trợ lý ảo AI Chatbot hỗ trợ RAG (`pgvector`) + Function Calling.
+**MultiMart** kết nối cửa hàng trực tuyến với hệ thống vận hành nhiều kho. Khách hàng chọn sản phẩm, đặt hàng và theo dõi đơn. Nhân viên quản lý hàng hóa trong phạm vi kho được giao. Quản trị viên theo dõi đơn hàng, tồn kho, tài khoản và thanh toán.
 
----
+Điểm trọng tâm của dự án là giữ chỗ hàng trong PostgreSQL để tránh bán vượt tồn khi nhiều khách đặt cùng lúc. Sau khi giao dịch tồn kho được commit, Redis Pub/Sub và Socket.IO chuyển cập nhật đến các giao diện liên quan.
 
-## 1. Kiến trúc tổng thể & Công nghệ sử dụng
+**Bản triển khai trực tuyến**
 
-- **Frontend (`frontend/`)**: Next.js (App Router), TypeScript, Tailwind CSS, Socket.IO Client.
-- **Backend (`backend/`)**: NestJS 11, TypeScript, Prisma ORM 7 (`@prisma/adapter-pg`), Passport JWT, Socket.IO Gateway.
-- **Cơ sở dữ liệu & Hạ tầng (`docker-compose.yml`)**:
-  - **PostgreSQL 16 + `pgvector`** (`ankane/pgvector:v0.5.1`, cổng host `5433 -> 5432`): Lưu trữ dữ liệu giao dịch, ràng buộc `CHECK (stock >= reserved_stock)` và vector embeddings (`vector(1024)`).
-  - **Redis 7 Alpine** (`redis:7-alpine`, cổng `6379`): Pub/Sub phát tán sự kiện cảnh báo tồn kho thấp (`inventory.low_stock`) và biến động tồn kho (`inventory.changed`) giữa các instance Backend.
-- **AI Chatbot & RAG (`backend/src/chatbot/`)**:
-  - Hỗ trợ `Claude` (`@anthropic-ai/sdk`) và `Gemini` (`@google/genai`) với cơ chế fallback tự động.
-  - RAG tìm kiếm ngữ nghĩa trên `kb_chunks` (`vector(1024)`) kết hợp bộ công cụ (`searchProducts`, `checkStock`, `getOrderStatus`) có kiểm soát quyền sở hữu đơn hàng (`ownership check`) và lọc các trường nhạy cảm.
-- **Kiểm thử chịu tải & Hậu kiểm (`load-tests/`)**:
-  - Bộ kịch bản chuẩn hóa tại `load-tests/` (`setup-test-data.ts`, `k6-oversell.js`, `run-concurrency-test.ts`, `verify-oversell.ts`, `oversell-verifier.ts`) xác minh `NFR-04.1` (0 oversell) và `NFR-01` (latency `p95`, `p99`).
+- Cửa hàng MultiMart tại [multimart.io.vn](https://multimart.io.vn/).
+- API tại [api.multimart.io.vn](https://api.multimart.io.vn/) và điểm kiểm tra trạng thái tại [/health](https://api.multimart.io.vn/health).
 
----
+Với cấu hình mặc định khi chạy toàn bộ hệ thống bằng Docker Compose, các dịch vụ có địa chỉ sau.
 
-## 2. Cấu trúc thư mục chính
+| Dịch vụ | Địa chỉ |
+| --- | --- |
+| Cửa hàng | [http://localhost:3000](http://localhost:3000) |
+| Đăng nhập | [http://localhost:3000/login](http://localhost:3000/login) |
+| Cổng quản trị | [http://localhost:3000/admin](http://localhost:3000/admin) |
+| Cổng nhân viên kho | [http://localhost:3000/staff](http://localhost:3000/staff) |
+| REST API | `http://localhost:3001` |
+| Kiểm tra API, PostgreSQL, pgvector và Redis | [http://localhost:3001/health](http://localhost:3001/health) |
+| PostgreSQL và Redis từ máy host | `127.0.0.1:5433` và `127.0.0.1:6379` |
+
+## 1. Chức năng chính
+
+### 1.1 Tài khoản và phân quyền
+
+- Khách đăng ký bằng Gmail, mở liên kết xác thực để đặt mật khẩu rồi đăng nhập bằng Gmail hoặc tên đăng nhập.
+- Người dùng có thể làm mới phiên, đăng xuất, đổi mật khẩu và yêu cầu liên kết đặt lại mật khẩu.
+- Quản trị viên có thể mời nhân viên, phân công kho, khóa hoặc mở khóa tài khoản. Đăng ký công khai tạo tài khoản `CUSTOMER`. Các vai trò vận hành là `WAREHOUSE_STAFF` và `ADMIN`.
+
+### 1.2 Mua sắm và đặt hàng
+
+- Tìm sản phẩm theo tên hoặc SKU, lọc theo danh mục, giá và tình trạng còn hàng. Giỏ hàng kiểm tra lại số lượng khả dụng khi dữ liệu sản phẩm thay đổi.
+- Nhập thông tin nhận hàng, lưu địa chỉ yêu thích, chọn kho giao hàng hoặc để hệ thống tự phân bổ.
+- Kiểm tra tổng tiền trước khi đặt và áp dụng khuyến mãi phù hợp. Backend tính lại giá, khuyến mãi và tồn kho khi tiếp nhận đơn.
+- Xem lịch sử, chi tiết và tiến trình của đơn hàng trong tài khoản. Khách có thể hủy đơn đủ điều kiện.
+
+### 1.3 Thanh toán và theo dõi đơn
+
+- Đặt hàng bằng COD hoặc chuyển khoản VietQR khi đã cấu hình tài khoản nhận.
+- Với VietQR, đơn chờ thanh toán được giữ hàng trong một thời hạn. SePay có thể tự xác nhận giao dịch khớp, khách có thể gửi yêu cầu đối soát và quản trị viên có thể xử lý dựa trên sao kê.
+- Luồng giao hàng đi qua `CONFIRMED` → `SHIPPING` → `DELIVERED`. Đơn VietQR bắt đầu ở `PENDING_PAYMENT` trước khi xác nhận. Đơn có thể chuyển sang `CANCELLED` theo quy tắc nghiệp vụ.
+
+### 1.4 Vận hành kho và quản trị
+
+- Quản trị viên quản lý sản phẩm, danh mục, kho, tồn kho, đơn hàng và khuyến mãi. Dashboard có thống kê bán hàng và cảnh báo tồn thấp.
+- Nhân viên nhập hàng, xem lịch sử biến động và xử lý đơn theo phạm vi kho được giao. Quyền cập nhật đơn phụ thuộc kho xuất của đơn.
+- PostgreSQL khóa dòng tồn kho khi giữ hàng để tránh bán vượt tồn. Tác vụ định kỳ giải phóng các lượt giữ hàng hết hạn. Thay đổi tồn kho được ghi nhật ký và phát sự kiện sau commit.
+
+### 1.5 Chatbot và dữ liệu demo
+
+- Chatbot trả lời câu hỏi về mua sắm, chính sách, sản phẩm và hàng còn trong kho. Tra cứu đơn qua chatbot yêu cầu đăng nhập và kiểm tra quyền sở hữu đơn.
+- Quản trị viên có thể xem hội thoại và cập nhật kho tri thức. Demo chạy được với dữ liệu mẫu và tìm kiếm từ khóa. Claude, Gemini và tìm kiếm ngữ nghĩa là các tích hợp tùy chọn.
+- Seed tạo tài khoản cho ba vai trò, các kho, sản phẩm, tồn kho và tài liệu cho chatbot.
+
+## 2. Phạm vi của bản demo
+
+| Có thể trình diễn ngay sau khi seed | Cần cấu hình thêm |
+| --- | --- |
+| Đăng nhập ba vai trò, đặt hàng COD, nhập kho, cảnh báo và nhật ký tồn kho | Gmail SMTP cho xác thực, lời mời nhân viên và đặt lại mật khẩu |
+| Xem sản phẩm, đặt hàng, theo dõi đơn và hỏi chatbot bằng kho tri thức mẫu | VietQR và SePay cho chuyển khoản, Claude hoặc Gemini cho sinh câu trả lời và Voyage AI cho tìm kiếm ngữ nghĩa |
+
+Các luồng ngoài phạm vi demo gồm thanh toán thẻ hoặc ví điện tử qua cổng thật, hoàn tiền tự động, quản lý trả hàng chuyên biệt và theo dõi vị trí tài xế bằng GPS.
+
+## 3. Công nghệ và tổ chức mã nguồn
+
+| Thành phần | Công nghệ |
+| --- | --- |
+| Giao diện | Next.js 16 App Router, React 19, TypeScript, Bootstrap, Tailwind CSS, Zustand |
+| Backend | Node.js 24, NestJS 11, TypeScript |
+| Cơ sở dữ liệu và ORM | PostgreSQL 16, pgvector, Prisma 7 |
+| Cập nhật thời gian thực | Redis 7 Pub/Sub và Socket.IO |
+| Email và xác thực | Nodemailer qua Gmail SMTP, JWT và phân quyền theo vai trò |
+| Chạy và kiểm tra | Docker Compose v2, GitHub Actions |
 
 ```text
-├── backend/                  # Ứng dụng Backend NestJS
-│   ├── prisma/               # Schema Prisma, migrations và seed dữ liệu mẫu
-│   ├── reports/              # Báo cáo hậu kiểm NFR-04.1/NFR-01 & Chatbot Eval
-│   ├── src/
-│   │   ├── admin/alerts/     # API Quản trị cảnh báo tồn kho (GET /admin/alerts, PATCH /:id/resolve)
-│   │   ├── auth/             # Xác thực JWT, Refresh Token, RBAC & đổi mật khẩu bắt buộc
-│   │   ├── catalog/          # Danh mục, Sản phẩm, Kho hàng
-│   │   ├── chatbot/          # AI Chatbot (RAG pgvector, Tools, Eval Harness)
-│   │   ├── core/             # Global HttpExceptionFilter (chuẩn hóa Error Envelope), Guards, Decorators
-│   │   ├── inventory/        # Quản lý tồn kho, định tuyến đa kho, giữ chỗ & giải phóng TTL, Pub/Sub
-│   │   ├── notifications/    # LowStockNotifierService (Cron + Dedup + Upgrade) & NotificationsGateway (Socket.IO)
-│   │   └── orders/           # Đặt hàng, hủy đơn, thanh toán & chuyển trạng thái
-│   └── test/                 # Kiểm thử E2E (jest-e2e.json) và wrapper load-test
-├── frontend/                 # Ứng dụng Frontend Next.js (Storefront & Admin Portal)
-├── load-tests/               # Bộ công cụ kiểm thử chịu tải k6 / Node Concurrency & hậu kiểm Zero Oversell
-├── docs/                     # Tài liệu kiến trúc (SoDoHeThong.drawio), hướng dẫn kỹ thuật & Checklist Release
-└── docker-compose.yml        # Cấu hình khởi chạy PostgreSQL (pgvector), Redis, Backend, Frontend
+backend/
+  src/                  API, tài khoản, đơn hàng, thanh toán, tồn kho và chatbot
+  prisma/
+    schema.prisma       Mô hình dữ liệu
+    migrations/         Lịch sử thay đổi cơ sở dữ liệu
+    seed.ts             Tài khoản, kho, sản phẩm và kho tri thức mẫu
+frontend/
+  app/                  Trang cửa hàng, quản trị và nhân viên kho
+  components/           Thành phần giao diện theo nghiệp vụ
+  public/               Ảnh sản phẩm và tài nguyên tĩnh
+scripts/
+  admin-local.cjs       Khởi động backend và frontend từ thư mục gốc
+docker-compose.yml      Cấu hình PostgreSQL, Redis, backend và frontend
+.env.example            Mẫu biến môi trường
 ```
 
----
+## 4. Khởi động bằng Docker Compose trên Windows
 
-## 3. Hướng dẫn cài đặt & Khởi chạy nhanh
+### Bước 1 — Chuẩn bị máy
 
-### Bước 1: Chuẩn bị biến môi trường
+Cài Git, Node.js 24 kèm npm và Docker Desktop có Docker Compose v2. Docker chạy PostgreSQL, Redis và hai ứng dụng. Node.js trên máy host chạy Prisma CLI để tạo dữ liệu lần đầu.
 
-Sao chép file `.env.example` thành `.env` ở thư mục gốc:
-
-```bash
-cp .env.example .env
+```powershell
+git --version
+node --version
+docker compose version
 ```
 
-Các biến môi trường quan trọng trong `.env`:
+### Bước 2 — Lấy mã nguồn
 
-- `DATABASE_URL`: Chuỗi kết nối PostgreSQL (`postgresql://postgres:123456@localhost:5433/multi_warehouse_db?schema=public`).
-- `REDIS_HOST`, `REDIS_PORT`: Địa chỉ Redis phục vụ Pub/Sub (`localhost`, `6379`).
-- `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`: Khóa bí mật ký JWT.
-- `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `VOYAGE_API_KEY`: Khóa API cho Chatbot LLM & Embedding (hệ thống tự động chuyển sang deterministic fallback nếu chạy local không cấu hình khóa).
+Chạy lệnh sau từ thư mục muốn lưu dự án. Nếu đã tải mã nguồn, mở PowerShell tại thư mục chứa `docker-compose.yml`.
 
-### Bước 2: Khởi động PostgreSQL (`pgvector`) và Redis bằng Docker
-
-```bash
-docker compose up -d postgres redis
+```powershell
+git clone --branch project https://github.com/MinhLe2508/Multi-Warehouse-E-Commerce-And-Inventory-Control-System.git
+Set-Location Multi-Warehouse-E-Commerce-And-Inventory-Control-System
 ```
 
-### Bước 3: Cài đặt phụ thuộc, chạy Migration & Seed dữ liệu Backend
+### Bước 3 — Tạo cấu hình cục bộ
 
-```bash
-cd backend
-npm install
-npx prisma migrate deploy
-npx prisma db seed
-npm run sync:kb
-npm run start:dev
+Khối lệnh sau tạo `.env` từ mẫu nếu chưa có file. Mật khẩu PostgreSQL và các khóa JWT được sinh riêng trên máy. Giữ `.env` trên máy và dùng `.env.example` khi chia sẻ cấu hình.
+
+```powershell
+if (!(Test-Path -LiteralPath '.env')) {
+  $config = Get-Content -LiteralPath '.env.example' -Raw -Encoding utf8
+  foreach ($key in @('CHANGE_ME_DB', 'CHANGE_ME_JWT', 'CHANGE_ME_ACCESS', 'CHANGE_ME_REFRESH')) {
+    $value = node -p "require('node:crypto').randomBytes(32).toString('hex')"
+    $config = $config.Replace($key, $value)
+  }
+  Set-Content -LiteralPath '.env' -Value $config -Encoding utf8
+}
 ```
 
-Backend mặc định lắng nghe tại `http://localhost:3001`.
+### Bước 4 — Dựng cơ sở dữ liệu và nạp mẫu
 
-### Bước 4: Khởi chạy Frontend
+Khởi động Docker Desktop rồi chạy các lệnh sau. Áp dụng migrations trước khi khởi động backend để `/health` kiểm tra được PostgreSQL và pgvector.
 
-```bash
-cd frontend
-npm install
-npm run dev
+```powershell
+docker compose up -d --wait postgres redis
+Push-Location backend
+npm.cmd ci
+npx.cmd prisma migrate deploy
+npx.cmd prisma generate
+$env:ALLOW_DEMO_SEED = 'true'
+npx.cmd prisma db seed
+Remove-Item Env:ALLOW_DEMO_SEED
+Pop-Location
 ```
 
-Frontend mặc định lắng nghe tại `http://localhost:3000`.
+### Bước 5 — Mở ứng dụng
 
----
+```powershell
+docker compose --profile full up -d --build --wait
+docker compose --profile full ps
+Invoke-RestMethod http://localhost:3001/health
+```
 
-## 4. Các lệnh kiểm thử & Đánh giá chất lượng
+Khi `/health` trả `status: ok`, mở [trang đăng nhập](http://localhost:3000/login). Lần đầu cần tải Docker image và dependencies nên bước build có thể lâu hơn.
 
-Chạy từ thư mục `backend/`:
+Các tài khoản dưới đây dành cho database demo vừa nạp bằng seed.
 
-| Mục đích                                          | Lệnh thực thi           |
-| :------------------------------------------------ | :---------------------- |
-| Chạy toàn bộ Unit Test                            | `npm test`              |
-| Chạy kiểm thử E2E (`inventory-alerts`)            | `npm run test:e2e`      |
-| Chạy kiểm thử bộ hậu kiểm Oversell Verifier       | `npm run test:oversell` |
-| Đánh giá chất lượng & bảo mật AI Chatbot (20 ca)  | `npm run eval:chatbot`  |
-| Chạy trọn bộ Concurrency Smoke Test & Hậu kiểm DB | `npm run test:load:all` |
-| Chạy kiểm thử chịu tải bằng k6 (`p95`, `p99`)     | `npm run test:load:k6`  |
-| Kiểm tra Lint & định dạng code                    | `npm run lint`          |
+| Vai trò | Tên đăng nhập | Mật khẩu mẫu |
+| --- | --- | --- |
+| Quản trị viên | `admin` | `admin` |
+| Nhân viên kho | `staff` | `staff` |
+| Khách hàng | `customer` | `customer` |
 
----
+## 5. Gửi email xác thực bằng Gmail
 
-## 5. Tài liệu tham khảo nội bộ
+Dùng Gmail của người gửi có bật xác minh hai bước và tạo App Password. Điền hai giá trị sau trong `.env`, rồi khởi động lại backend. `FRONTEND_ORIGIN` cần là địa chỉ web mà người nhận có thể mở.
 
-- [Hướng dẫn chi tiết Backend NestJS](backend/README.md)
-- [Hướng dẫn chạy Load Test & Hậu kiểm NFR-04.1 / NFR-01](load-tests/README.md)
-- [Sơ đồ kiến trúc hệ thống (`draw.io`)](docs/architecture/SoDoHeThong.drawio)
-- [Danh mục kiểm tra trước phát hành (`Release Checklist`)](docs/release/CHECKLIST.md)
+```dotenv
+GMAIL_USER=
+GMAIL_APP_PASSWORD=
+FRONTEND_ORIGIN=http://localhost:3000
+```
+
+Ứng dụng gửi liên kết để xác thực khách hàng, kích hoạt tài khoản nhân viên hoặc đặt lại mật khẩu. Có thể chỉnh thời hạn qua `EMAIL_VERIFICATION_TTL_SECONDS`, `STAFF_INVITATION_TTL_SECONDS` và `PASSWORD_RESET_TTL_SECONDS`. Các giá trị mặc định trong file mẫu lần lượt là 60, 60 và 900 giây.
+
+Nếu chạy backend bằng Docker, áp dụng thay đổi cấu hình bằng lệnh sau. Với `npm run dev`, dừng và chạy lại launcher.
+
+```powershell
+docker compose --profile full up -d --force-recreate backend
+```
+
+## 6. Thực hành theo từng vai trò
+
+### 6.1 Khách hàng
+
+1. Đăng nhập `customer`, chọn sản phẩm còn hàng và thêm vào giỏ.
+2. Nhập địa chỉ nhận, để hệ thống tự chọn kho hoặc chọn kho có hàng, rồi đặt đơn bằng COD.
+3. Mở **Đơn hàng của tôi** để xem mã đơn, sản phẩm, tổng tiền và lịch sử trạng thái.
+4. Thử hỏi chatbot về chính sách giao hàng hoặc trạng thái của đơn vừa đặt.
+
+### 6.2 Quản trị viên
+
+1. Đăng nhập `admin` và mở [dashboard quản trị](http://localhost:3000/admin/dashboard).
+2. Tìm đơn vừa tạo trong **Đơn hàng** và xem các kho xuất. Vào **Nhân viên** để kiểm tra hoặc thay đổi kho được giao cho `staff`.
+3. Mở **Tồn kho** và **Cảnh báo tồn kho**. Sau khi nhân viên nhập thêm hàng, xem số lượng khả dụng và nhật ký.
+4. Mở **Thanh toán** để xem khoản chuyển đã ghi nhận hoặc **Kho tri thức RAG** để xem dữ liệu của chatbot.
+
+### 6.3 Nhân viên kho
+
+1. Đăng nhập `staff` và mở [cổng nhân viên](http://localhost:3000/staff/dashboard).
+2. Chọn **Nhập kho**, chọn kho được giao và sản phẩm, nhập số lượng rồi xác nhận.
+3. Kiểm tra số tồn mới và nhật ký. Mở **Đơn hàng** để xem đơn trong phạm vi được phép và cập nhật tác vụ giao hàng tương ứng.
+
+## 7. Chạy ứng dụng bằng npm
+
+Sau khi tạo `.env`, khởi động PostgreSQL và Redis rồi chạy migrations và seed như các bước 3–4. Nếu đã chạy cả stack Docker, dừng hai container ứng dụng bằng `docker compose --profile full stop frontend backend`. Chạy các lệnh từ thư mục gốc để mở backend và frontend bằng launcher.
+
+```powershell
+npm.cmd --prefix frontend ci
+npm.cmd run dev
+```
+
+Mở địa chỉ ở dòng `[MultiMart] Mở .../login` trong terminal. Launcher chọn cổng cục bộ còn trống, đưa địa chỉ API vào frontend và đặt CORS theo địa chỉ web của phiên. Nếu cần giữ cổng backend để thử tích hợp, đặt `MWH_ADMIN_BACKEND_PORT` trong `.env` rồi khởi động lại launcher.
+
+## 8. Lệnh kiểm tra mã nguồn
+
+Sau khi cài dependencies và có `.env`, chạy từ thư mục gốc.
+
+```powershell
+Push-Location backend
+npx.cmd prisma validate
+npx.cmd prisma generate
+npx.cmd eslint "src/**/*.ts"
+npm.cmd run build
+Pop-Location
+npm.cmd --prefix frontend run lint
+npm.cmd --prefix frontend run build
+```
+
+GitHub Actions chạy lint và build hai ứng dụng, áp dụng migrations trên PostgreSQL, dựng Docker Compose và kiểm tra frontend, `/health`, Redis cùng yêu cầu JWT trên tuyến quản trị. [Workflow CI](.github/workflows/ci.yml)
+
+## 9. Tích hợp tùy chọn
+
+### 9.1 VietQR và SePay
+
+- Đặt `VIETQR_BANK`, `VIETQR_ACCOUNT_NUMBER` và `VIETQR_ACCOUNT_NAME` trong `.env` để hiện chuyển khoản VietQR tại checkout. Tài khoản hoặc nội dung chuyển khoản ảo dùng các biến tương ứng trong file mẫu.
+- Để nhận xác nhận tự động, cấu hình webhook tiền vào từ SePay tới đường dẫn HTTPS `/payments/sepay/webhook` trên backend, dùng HMAC với cùng `SEPAY_WEBHOOK_SECRET` dài ít nhất 32 ký tự và giữ `SEPAY_STRICT_AUTH=1`. Có thể cấu hình thêm `SEPAY_API_TOKEN` và `SEPAY_BANK_ACCOUNT_ID` để đối soát định kỳ.
+- Trên database cục bộ, có thể dùng `SEPAY_ALLOW_SIMULATE=1` với `npm run dev` để hiện nút **[DEV TEST] Giả lập SePay nhận tiền**. Giao dịch tạo bằng nút này được đánh dấu là giả lập.
+
+### 9.2 Mô hình AI và embeddings
+
+- Đặt `ANTHROPIC_API_KEY` hoặc `GEMINI_API_KEY` để dùng mô hình sinh câu trả lời. Tên mô hình được cấu hình qua `ANTHROPIC_MODEL` hoặc `GEMINI_MODEL`.
+- Đặt `VOYAGE_API_KEY` để sinh embeddings. Có thể đồng bộ từ trang **Kho tri thức RAG** hoặc chạy lệnh sau tại thư mục gốc sau khi seed.
+
+```powershell
+npm.cmd --prefix backend run sync:kb
+```
+
+## 10. Xem log và dừng hệ thống
+
+```powershell
+docker compose --profile full ps
+docker compose --profile full logs --tail 80 backend frontend
+docker compose logs --tail 80 postgres redis
+```
+
+Dùng `docker compose --profile full down` để dừng stack Docker và giữ Docker volumes. Nếu chạy bằng npm, nhấn `Ctrl+C` trong terminal launcher rồi chạy `docker compose stop postgres redis` để dừng hai dịch vụ dữ liệu.
+
+## 11. Khắc phục lỗi thường gặp
+
+| Triệu chứng | Cách kiểm tra |
+| --- | --- |
+| Docker Compose báo lỗi kết nối engine | Mở Docker Desktop và kiểm tra bằng `docker compose version` cùng `docker info`. |
+| `/health` trả `503` hoặc Prisma không kết nối được | Xem log PostgreSQL và Redis, kiểm tra `POSTGRES_PORT`, `DATABASE_URL`, `REDIS_PORT` và `REDIS_URL` trong `.env`. Chạy `npx prisma migrate status` trong `backend/` để xem trạng thái migrations. |
+| Cổng mặc định đã được dùng | Đổi `POSTGRES_PORT` cùng `DATABASE_URL`, hoặc `REDIS_PORT` cùng `REDIS_URL`. Nếu đổi cổng web/API Docker, cập nhật cả `FRONTEND_ORIGIN` và `NEXT_PUBLIC_API_URL` tương ứng rồi build lại frontend. |
+| Đăng nhập mẫu thất bại | Xác nhận đã seed đúng database. Nếu đang dùng database cũ, dùng mật khẩu đã cấu hình cho tài khoản đó. |
+| Không nhận email | Kiểm tra `GMAIL_USER`, Google App Password, thời hạn liên kết và log backend. |
+| Checkout chưa hiện VietQR | Kiểm tra mã ngân hàng, số tài khoản, tên chủ tài khoản và khởi động lại backend. Demo COD dùng được với cấu hình mặc định. |
+| API trả `401` hoặc `403` | `401` là yêu cầu cần phiên hợp lệ. Với `403`, kiểm tra vai trò, kho được giao và yêu cầu đổi mật khẩu lần đầu. |
+
+## 12. Tài liệu và mã nguồn liên quan
+
+- [Cấu hình dịch vụ và cổng mặc định](docker-compose.yml) · [Mẫu biến môi trường](.env.example)
+- [Mô hình dữ liệu Prisma](backend/prisma/schema.prisma) · [Lịch sử migrations](backend/prisma/migrations) · [Dữ liệu mẫu](backend/prisma/seed.ts)
+- [Xử lý đơn hàng](backend/src/orders) · [Giữ chỗ tồn kho](backend/src/stock-reservation) · [Đối soát thanh toán](backend/src/payments)
+- [Chatbot và kho tri thức](backend/src/chatbot) · [Workflow kiểm tra tự động](.github/workflows/ci.yml)

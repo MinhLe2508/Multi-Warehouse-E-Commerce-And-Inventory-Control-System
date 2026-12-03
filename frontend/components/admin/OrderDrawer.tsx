@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import Link from 'next/link';
 import { Offcanvas } from 'react-bootstrap';
 import { NEXT_STATUS, STATUS_LABEL, formatTime, formatVnd } from '../../shared/lib/format';
 import type { AdminOrder } from '../../shared/types/admin';
@@ -13,15 +14,20 @@ interface Props {
   onAdvance: (id: string) => void;
 }
 
+const adminPortalContainer = () =>
+  document.querySelector<HTMLElement>('.admin-root') ?? document.body;
+
 export function OrderDrawer({ order, updating, onClose, onAdvance }: Props) {
   if (!order) return null;
   const next = NEXT_STATUS[order.status];
+  const collectCod = next === 'DELIVERED' && order.paymentMethod === 'COD';
 
   return (
     <Offcanvas
       show={!!order}
       onHide={onClose}
       placement="end"
+      container={adminPortalContainer}
       backdrop={true}
       enforceFocus={true}
       restoreFocus={true}
@@ -101,6 +107,11 @@ export function OrderDrawer({ order, updating, onClose, onAdvance }: Props) {
             ))}
           </ol>
         </div>
+        {order.paymentSupport?.status === 'OPEN' && (
+          <Link className="btn btn-outline-primary" href={`/admin/orders/${order.id}`}>
+            Xem yêu cầu đối soát VietQR
+          </Link>
+        )}
 
         {/* Nút hành động */}
         <div className="mt-auto pt-3 border-top">
@@ -112,7 +123,7 @@ export function OrderDrawer({ order, updating, onClose, onAdvance }: Props) {
               className="btn btn-primary w-100 py-2.5 fw-semibold d-flex align-items-center justify-content-center gap-2"
               style={{ minHeight: '44px', borderRadius: '8px' }}
             >
-              <span>{updating ? 'Đang cập nhật…' : `Chuyển trạng thái: “${STATUS_LABEL[next]}”`}</span>
+              <span>{updating ? 'Đang cập nhật…' : collectCod ? 'Xác nhận đã giao và thu tiền COD' : `Chuyển trạng thái: “${STATUS_LABEL[next]}”`}</span>
             </button>
           ) : (
             <div className="alert alert-light border small text-muted text-center mb-0" role="status">
