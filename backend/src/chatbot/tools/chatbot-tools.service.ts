@@ -11,9 +11,6 @@
 //    - CUSTOMER / khách vãng lai: chỉ sản phẩm đang bán, kho đang hoạt động; trả trạng thái
 //      còn hàng theo khu vực + tổng số lượng có thể bán. Không lộ reservedStock, giá nhập, mã kho.
 //    - ADMIN / WAREHOUSE_STAFF: thêm số liệu chi tiết từng kho (stock, reserved, available, ngưỡng).
-//
-// Ghi chú tích hợp: khi InternalOrderController (STT 29 - Huy) hoàn tất, có thể thay phần
-// truy vấn Prisma trong lookupOrder bằng lời gọi service nội bộ đó; hợp đồng phân quyền giữ nguyên.
 // =============================================================================
 
 import {

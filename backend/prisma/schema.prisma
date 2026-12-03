@@ -33,7 +33,7 @@ enum UserRole {
 // Trạng thái đơn hàng 
 enum OrderStatus {
   PENDING_PAYMENT // Vừa tạo, đang giữ cho tồn kho (StockReservation), cho thanh toan
-  CONFIRMED // Thanh toán thành công, tồn kho đã được trừ
+  CONFIRMED // Đơn đã xác nhận và đã chốt tồn kho. Đơn COD vẫn có thể chờ thu tiền.
   SHIPPING // Đang giao hàng
   DELIVERED // Đã giao hàng thành công
   CANCELLED // Đơn hàng bị hủy (có thể do khách hủy, hết hạn giữ tồn kho, hoặc nhân viên kho hủy)
@@ -49,9 +49,9 @@ enum ReservationStatus {
 
 // Trạng thái thanh toán của 1 đơn hàng (Order) — Dùng trong bảng Payment
 enum PaymentStatus {
-  PENDING // Vừa tạo giao dịch, đang chờ kết quả từ cổng thanh toán Mock
-  SUCCESS // Thanh toán thành công
-  FAILED // Thanh toán thất bại (ví dụ: thẻ Mock hết hạn, ví Mock không đủ tiền)
+  PENDING // Chưa xác nhận đã thu tiền.
+  SUCCESS
+  FAILED
 }
 
 // Phương thức thanh toán hỗ trợ
@@ -630,7 +630,7 @@ model Payment {
   status   PaymentStatus @default(PENDING)
 
   failureReason   String? @map("failure_reason") @db.VarChar(255)
-  // Lưu toàn bộ Payload trả về từ cổng thanh toán (mock) để phục vụ debug sau này
+  // Dữ liệu bổ sung của giao dịch, như thông tin nhận VietQR hoặc phản hồi đối soát.
   gatewayResponse Json?   @map("gateway_response")
   callbackCount   Int     @default(0) @map("callback_count") // Đếm số lần callback nhận được cho giao dịch này
 

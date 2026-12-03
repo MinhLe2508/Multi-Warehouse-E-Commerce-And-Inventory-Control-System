@@ -10,7 +10,8 @@
 // Phân quyền:
 // - Không có endpoint công khai: khách hàng (CUSTOMER) không xem được tồn kho.
 // - Việc hiển thị "còn hàng / hết hàng" cho khách thuộc module sản phẩm / đặt hàng.
-// - Nhân viên kho chỉ được XEM; nhập hàng và điều chỉnh tồn là quyền riêng của Admin (quyết định thiết kế của nhóm).
+// - Nhân viên kho được xem tồn và nhập hàng ở kho đã được phân công.
+// - Admin được khai báo dòng tồn kho và điều chỉnh số lượng hoặc ngưỡng cảnh báo.
 // - Giá vốn (costPrice) chỉ Admin nhìn thấy, việc ẩn nằm trong InventoryService.
 // - Guard ở mức CLASS: JwtAuthGuard -> PasswordChangedGuard -> RolesGuard. Gắn trực tiếp nên đúng cả khi chưa đăng ký Guard toàn cục.
 // - Nếu sau này đăng ký APP_GUARD toàn cục, có thể bỏ @UseGuards ở đây để tránh xác thực hai lần.
@@ -112,7 +113,7 @@ export class InventoryController {
   }
 
   // ==========================================================================
-  // 2. GHI (chỉ ADMIN)
+  // 2. GHI
   // ==========================================================================
 
   // Khai báo dòng tồn kho mới cho cặp (sản phẩm, kho). Trả HTTP 201.

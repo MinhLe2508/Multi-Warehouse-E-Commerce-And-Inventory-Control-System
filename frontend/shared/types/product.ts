@@ -16,14 +16,14 @@ export interface Product {
   id: string;
   sku?: string;
   name: string;
-  /** Giá VND, SỐ NGUYÊN (không dùng số thực) */
+  /** Giá VND ở dạng số để hiển thị. */
   price: number;
   /** Giá niêm yết chính xác từ API; không dùng để quyết định tổng tiền checkout. */
   basePrice?: string;
   salePrice?: string;
   discountPercent?: string;
   categoryName?: string;
-  /** URL ảnh (hiện là placeholder, sau này là URL từ API) */
+  /** URL ảnh sản phẩm hoặc ảnh thay thế. */
   image: string;
   /** id của Category (ví dụ "grocery") */
   category: string;
