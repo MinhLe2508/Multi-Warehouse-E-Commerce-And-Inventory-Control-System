@@ -4,6 +4,11 @@
 
 Điểm trọng tâm của dự án là giữ chỗ hàng trong PostgreSQL để tránh bán vượt tồn khi nhiều khách đặt cùng lúc. Sau khi giao dịch tồn kho được commit, Redis Pub/Sub và Socket.IO chuyển cập nhật đến các giao diện liên quan.
 
+**Bản triển khai trực tuyến**
+
+- Cửa hàng MultiMart tại [multimart.io.vn](https://multimart.io.vn/).
+- API tại [api.multimart.io.vn](https://api.multimart.io.vn/) và điểm kiểm tra trạng thái tại [/health](https://api.multimart.io.vn/health).
+
 Với cấu hình mặc định khi chạy toàn bộ hệ thống bằng Docker Compose, các dịch vụ có địa chỉ sau.
 
 | Dịch vụ | Địa chỉ |
