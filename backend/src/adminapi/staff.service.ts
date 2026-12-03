@@ -6,7 +6,7 @@
 // - Admin gửi lại thư mời cho nhân viên chưa kích hoạt.
 //
 // Nguyên tắc bảo mật
-// 1. Chỉ truy vấn/thay đổi tài khoản role = WAREHOUSE_STAFF.
+// 1. Danh sách và chi tiết giới hạn ở WAREHOUSE_STAFF. Luồng chuyển vai trò cũng truy vấn CUSTOMER.
 // 2. Không trả passwordHash, Refresh Token hoặc Action Token cho client.
 // 3. Không tự tạo token, không gửi email trực tiếp: tái sử dụng AuthService.
 // 4. Khóa tài khoản + thu hồi token trong cùng transaction PostgreSQL.

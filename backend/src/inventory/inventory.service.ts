@@ -5,7 +5,8 @@
 //
 // Phạm vi — phần KHÔNG nằm ở đây:
 // - Giữ chỗ / giải phóng / chốt hàng khi đặt đơn là của P3 (StockReservationService + PrismaInventoryStockAdapter). Service này KHÔNG đụng tới cột "reserved_stock".
-// - Mọi thay đổi tồn kho ở đây đều (1) ghi một dòng vào "inventory_audit_log" và (2) gọi InventoryAlertService.evaluate() để mở / nâng / đóng cảnh báo tồn thấp, tất cả TRONG CÙNG MỘT TRANSACTION: hoặc cùng thành công, hoặc cùng hoàn tác.
+// - Ghi nhật ký khi nhập hàng hoặc điều chỉnh số lượng. Đánh giá cảnh báo trong cùng
+//   transaction với thay đổi tồn hoặc ngưỡng cảnh báo.
 //
 // Quy ước dữ liệu trả về:
 // - Cột "id" của bảng inventory và stock_alerts là BIGINT. JavaScript không biểu
@@ -405,7 +406,7 @@ export class InventoryService {
   }
 
   // ==========================================================================
-  // 2. GHI (chỉ ADMIN — được chặn ở Controller)
+  // 2. GHI
   // ==========================================================================
 
   /**

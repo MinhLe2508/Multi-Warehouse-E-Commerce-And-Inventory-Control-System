@@ -105,6 +105,5 @@ export const useCartStore = create<CartState>()(
 
 export const selectTotalItems = (state: CartState): number =>
   state.items.reduce((sum, item) => sum + item.quantity, 0);
-// Kept for the existing mock checkout; real pricing remains owned by P3.
 export const selectSubtotal = (state: CartState): number =>
   state.items.reduce((sum, item) => sum + item.price * item.quantity, 0);

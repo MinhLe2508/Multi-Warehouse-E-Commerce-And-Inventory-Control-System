@@ -23,8 +23,7 @@ async function request<T>(path: string, signal?: AbortSignal): Promise<T> {
 function adaptProduct(value: ApiProduct): Product {
   return {
     id: value.id, sku: value.sku, name: value.name,
-    // Compatibility with week-1 cart. Exact decimal remains in basePrice for display.
-    // Checkout totals must come from P3's Pricing API, never from this number.
+    // Keep basePrice as a decimal string. The backend calculates checkout totals.
     price: Number(value.basePrice), basePrice: value.basePrice, salePrice: value.salePrice, discountPercent: value.discountPercent,
     image: value.imageUrl || '/product-placeholder.svg', category: value.categoryId ?? '',
     categoryName: value.categoryName ?? '', description: value.description,

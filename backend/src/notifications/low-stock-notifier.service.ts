@@ -1,6 +1,4 @@
 // =============================================================================
-// LowStockNotifierService (Minh / P5, tuần 4)
-//
 // Vai trò: biến các cảnh báo tồn thấp (bảng stock_alerts, do InventoryAlertService
 // ghi TRONG transaction tồn kho) thành Notification cho Admin/Staff và đẩy real-time.
 //
