@@ -73,6 +73,7 @@ const OPEN_ALERTS_MAX_LIMIT = 1000;
 // Giá trị cột reference_type của nhật ký tồn kho (tối đa 40 ký tự).
 const REF_CREATE = 'INVENTORY_CREATE';
 const REF_RESTOCK = 'INVENTORY_RESTOCK';
+const REF_STAFF_RESTOCK = 'STAFF_RESTOCK';
 const REF_ADJUST = 'INVENTORY_ADJUST';
 
 // ----------------------------------------------------------------------------
@@ -237,6 +238,11 @@ interface InventoryFilter {
   status?: QueryInventoryDto['status'];
   sort?: QueryInventoryDto['sort'];
   isAdmin: boolean;
+}
+
+interface InventoryWriteResult {
+  view: InventoryView;
+  changed: boolean;
 }
 
 @Injectable()
@@ -509,85 +515,78 @@ export class InventoryService {
     }
     const requestId = staff ? dto.requestId?.toLowerCase() : undefined;
 
-    try {
-      const result = await this.prisma.$transaction(async (tx) => {
-        const { warehouse, row } = await this.lockWarehouseAndRow(tx, id);
+    return this.runStockWrite(async (tx) => {
+      const { warehouse, row } = await this.lockWarehouseAndRow(tx, id);
 
-        if (staff) await assertAssignedWarehouses(tx, actorId, [warehouse.id]);
-        if (requestId) {
-          const previous = await tx.inventoryAuditLog.findFirst({
-            where: {
-              actorId,
-              referenceType: 'STAFF_RESTOCK',
-              referenceId: requestId,
-            },
-            select: { inventoryId: true, quantityDelta: true, note: true },
-          });
-          if (previous) {
-            if (
-              previous.inventoryId !== BigInt(id) ||
-              previous.quantityDelta !== dto.quantity ||
-              previous.note !== (dto.note ?? null)
-            ) {
-              throw new ConflictException(
-                'Mã xác nhận đã được dùng cho một lần nhập khác.',
-              );
-            }
-            return {
-              view: await this.readInventoryViewOrThrow(tx, id, false),
-              changed: false,
-            };
+      if (staff) await assertAssignedWarehouses(tx, actorId, [warehouse.id]);
+      if (requestId) {
+        const previous = await tx.inventoryAuditLog.findFirst({
+          where: {
+            actorId,
+            referenceType: REF_STAFF_RESTOCK,
+            referenceId: requestId,
+          },
+          select: { inventoryId: true, quantityDelta: true, note: true },
+        });
+        if (previous) {
+          if (
+            previous.inventoryId !== BigInt(id) ||
+            previous.quantityDelta !== dto.quantity ||
+            previous.note !== (dto.note ?? null)
+          ) {
+            throw new ConflictException(
+              'Mã xác nhận đã được dùng cho một lần nhập khác.',
+            );
           }
+          return {
+            view: await this.readInventoryViewOrThrow(tx, id, false),
+            changed: false,
+          };
         }
+      }
 
-        if (!warehouse.isActive) {
-          throw new ConflictException(
-            `Kho "${warehouse.name}" đã ngừng hoạt động, không thể nhập hàng.`,
-          );
-        }
+      if (!warehouse.isActive) {
+        throw new ConflictException(
+          `Kho "${warehouse.name}" đã ngừng hoạt động, không thể nhập hàng.`,
+        );
+      }
 
-        const newStock = row.stock + dto.quantity;
-        if (newStock > INT4_MAX) {
-          throw new ConflictException(
-            `Tồn kho sau khi nhập vượt giá trị tối đa cho phép (${INT4_MAX}).`,
-          );
-        }
+      const newStock = row.stock + dto.quantity;
+      if (newStock > INT4_MAX) {
+        throw new ConflictException(
+          `Tồn kho sau khi nhập vượt giá trị tối đa cho phép (${INT4_MAX}).`,
+        );
+      }
 
-        await this.assertCapacity(tx, warehouse, dto.quantity);
+      await this.assertCapacity(tx, warehouse, dto.quantity);
 
-        await tx.$executeRaw`
+      await tx.$executeRaw`
           UPDATE "inventory"
              SET "stock" = ${newStock}::integer,
                  "last_restocked_at" = NOW()
            WHERE "id" = ${id}::bigint
         `;
 
-        await this.writeAuditLog(tx, {
-          inventoryId: id,
-          reason: 'RESTOCK',
-          stockBefore: row.stock,
-          stockAfter: newStock,
-          reservedBefore: row.reservedStock,
-          reservedAfter: row.reservedStock,
-          referenceType: requestId ? 'STAFF_RESTOCK' : REF_RESTOCK,
-          referenceId: requestId,
-          actorId,
-          note: dto.note ?? null,
-        });
-
-        await this.alertService.evaluate(tx, [BigInt(id)], actorId);
-
-        return {
-          view: await this.readInventoryViewOrThrow(tx, id, !staff),
-          changed: true,
-        };
+      await this.writeAuditLog(tx, {
+        inventoryId: id,
+        reason: 'RESTOCK',
+        stockBefore: row.stock,
+        stockAfter: newStock,
+        reservedBefore: row.reservedStock,
+        reservedAfter: row.reservedStock,
+        referenceType: requestId ? REF_STAFF_RESTOCK : REF_RESTOCK,
+        referenceId: requestId,
+        actorId,
+        note: dto.note ?? null,
       });
-      if (result.changed)
-        await this.changes.publishInventory([BigInt(result.view.id)]);
-      return result.view;
-    } catch (error) {
-      throw this.translateDbError(error);
-    }
+
+      await this.alertService.evaluate(tx, [BigInt(id)], actorId);
+
+      return {
+        view: await this.readInventoryViewOrThrow(tx, id, !staff),
+        changed: true,
+      };
+    });
   }
 
   /**
@@ -613,78 +612,85 @@ export class InventoryService {
       );
     }
 
-    try {
-      const result = await this.prisma.$transaction(async (tx) => {
-        const { warehouse, row } = await this.lockWarehouseAndRow(tx, id);
+    return this.runStockWrite(async (tx) => {
+      const { warehouse, row } = await this.lockWarehouseAndRow(tx, id);
 
-        const newStock = dto.stock ?? row.stock;
-        const newThreshold =
-          dto.threshold === undefined ? row.threshold : dto.threshold;
+      const newStock = dto.stock ?? row.stock;
+      const newThreshold =
+        dto.threshold === undefined ? row.threshold : dto.threshold;
 
-        if (newStock < row.reservedStock) {
+      if (newStock < row.reservedStock) {
+        throw new ConflictException(
+          `Không thể đặt tồn kho thấp hơn số đang giữ chỗ cho đơn hàng (${row.reservedStock}).`,
+        );
+      }
+
+      const stockChanged = newStock !== row.stock;
+      const thresholdChanged = newThreshold !== row.threshold;
+
+      // Không có gì thay đổi: trả lại dòng hiện tại, không ghi nhật ký.
+      if (!stockChanged && !thresholdChanged) {
+        return {
+          view: await this.readInventoryViewOrThrow(tx, id),
+          changed: false,
+        };
+      }
+
+      if (stockChanged && newStock > row.stock) {
+        if (!warehouse.isActive) {
           throw new ConflictException(
-            `Không thể đặt tồn kho thấp hơn số đang giữ chỗ cho đơn hàng (${row.reservedStock}).`,
+            `Kho "${warehouse.name}" đã ngừng hoạt động, không thể tăng tồn kho.`,
           );
         }
+        await this.assertCapacity(tx, warehouse, newStock - row.stock);
+      }
 
-        const stockChanged = newStock !== row.stock;
-        const thresholdChanged = newThreshold !== row.threshold;
-
-        // Không có gì thay đổi: trả lại dòng hiện tại, không ghi nhật ký.
-        if (!stockChanged && !thresholdChanged) {
-          return {
-            view: await this.readInventoryViewOrThrow(tx, id),
-            changed: false,
-          };
-        }
-
-        if (stockChanged && newStock > row.stock) {
-          if (!warehouse.isActive) {
-            throw new ConflictException(
-              `Kho "${warehouse.name}" đã ngừng hoạt động, không thể tăng tồn kho.`,
-            );
-          }
-          await this.assertCapacity(tx, warehouse, newStock - row.stock);
-        }
-
-        if (stockChanged) {
-          // Có ghi "stock" nên trigger tăng "version" được kích hoạt đúng ý.
-          await tx.$executeRaw`
+      if (stockChanged) {
+        // Có ghi "stock" nên trigger tăng "version" được kích hoạt đúng ý.
+        await tx.$executeRaw`
             UPDATE "inventory"
                SET "stock" = ${newStock}::integer,
                    "threshold" = ${newThreshold}::integer
              WHERE "id" = ${id}::bigint
           `;
 
-          await this.writeAuditLog(tx, {
-            inventoryId: id,
-            reason: 'MANUAL_ADJUST',
-            stockBefore: row.stock,
-            stockAfter: newStock,
-            reservedBefore: row.reservedStock,
-            reservedAfter: row.reservedStock,
-            referenceType: REF_ADJUST,
-            actorId,
-            note: dto.note ?? null,
-          });
-        } else {
-          // Chỉ đổi ngưỡng: không ghi cột "stock" để không tăng "version" vô ích.
-          await tx.$executeRaw`
+        await this.writeAuditLog(tx, {
+          inventoryId: id,
+          reason: 'MANUAL_ADJUST',
+          stockBefore: row.stock,
+          stockAfter: newStock,
+          reservedBefore: row.reservedStock,
+          reservedAfter: row.reservedStock,
+          referenceType: REF_ADJUST,
+          actorId,
+          note: dto.note ?? null,
+        });
+      } else {
+        // Chỉ đổi ngưỡng: không ghi cột "stock" để không tăng "version" vô ích.
+        await tx.$executeRaw`
             UPDATE "inventory"
                SET "threshold" = ${newThreshold}::integer
              WHERE "id" = ${id}::bigint
           `;
-        }
+      }
 
-        await this.alertService.evaluate(tx, [BigInt(id)], actorId);
+      await this.alertService.evaluate(tx, [BigInt(id)], actorId);
 
-        return {
-          view: await this.readInventoryViewOrThrow(tx, id),
-          changed: true,
-        };
-      });
-      if (result.changed)
+      return {
+        view: await this.readInventoryViewOrThrow(tx, id),
+        changed: true,
+      };
+    });
+  }
+
+  private async runStockWrite(
+    write: (tx: Prisma.TransactionClient) => Promise<InventoryWriteResult>,
+  ): Promise<InventoryView> {
+    try {
+      const result = await this.prisma.$transaction(write);
+      if (result.changed) {
         await this.changes.publishInventory([BigInt(result.view.id)]);
+      }
       return result.view;
     } catch (error) {
       throw this.translateDbError(error);

@@ -317,7 +317,7 @@ model Inventory {
   availableStock Int @map("available_stock")
 
   threshold Int? // Ngưỡng cảnh báo low-stock RIENG cho dòng này; Null = Dùng defaultLowStockThreshold của Warehouse
-  version   Int  @default(0) // Dự phòng cho optimistic locking (Lớp bảo vệ bổ sung, xem trigger trong ddl.sql)
+  version   Int  @default(0) // Trigger trong migration manual_constraints_and_functions cập nhật version cho optimistic locking.
 
   lastRestockedAt DateTime? @map("last_restocked_at") @db.Timestamptz
   createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz

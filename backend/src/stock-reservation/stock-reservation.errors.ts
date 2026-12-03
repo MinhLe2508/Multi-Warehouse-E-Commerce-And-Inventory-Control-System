@@ -5,8 +5,7 @@ import {
 } from '@nestjs/common';
 
 /**
-  Các lỗi nghiệp vụ của giữ chỗ tồn kho, ánh xạ theo contract
-  (docs/api/stock-reservation-contract.md mục 7 và openapi.yaml).
+  Các lỗi nghiệp vụ của giữ chỗ tồn kho được ánh xạ sang trạng thái HTTP.
   Mỗi lỗi mang thêm trường `code` ổn định cho Frontend.
 
   LƯU Ý: lỗi ném ra từ bên trong prisma.$transaction() sẽ rollback toàn bộ

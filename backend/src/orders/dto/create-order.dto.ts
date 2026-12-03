@@ -12,7 +12,7 @@ import { PaymentMethod } from '@prisma/client';
 import { CheckoutQuoteDto, trimCheckoutText as trim } from './checkout.dto';
 
 /**
-  Body của POST /orders (docs/api/openapi.yaml - CreateOrderRequest).
+  Dữ liệu đầu vào của POST /orders.
 
   Máy chủ xác nhận giá, tổng tiền, kho và tồn kho trước khi tạo đơn.
   ValidationPipe toàn cục dùng forbidNonWhitelisted nên field thừa bị từ chối (400).

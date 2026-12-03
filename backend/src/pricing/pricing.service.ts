@@ -5,8 +5,8 @@ import { Prisma } from '@prisma/client';
   PricingService - tính tiền cho đơn hàng bằng Decimal, TUYỆT ĐỐI KHÔNG dùng
   number/FLOAT (0.1 + 0.2 !== 0.3 trong số thực dấu phẩy động).
 
-  Quy tắc nghiệp vụ (khớp docs/api/openapi.yaml - POST /orders và các CHECK
-  trong migration manual_constraints_and_functions):
+  Quy tắc tính giá cho POST /orders theo các ràng buộc trong migration
+  manual_constraints_and_functions.
   - Tiền lưu NUMERIC(14,2): tối đa 999999999999.99, luôn 2 chữ số thập phân.
   - discountAmount của TỪNG DÒNG = round(unitPrice * quantity * discountPercent / 100),
     làm tròn HALF_UP về 2 chữ số.

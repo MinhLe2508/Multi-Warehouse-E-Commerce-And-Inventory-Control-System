@@ -22,7 +22,7 @@ import { CheckoutQuoteDto } from './dto/checkout.dto';
 import { CustomerOrdersQueryDto } from './dto/customer-orders-query.dto';
 import { OrdersService } from './orders.service';
 
-// API của KHÁCH HÀNG cho đơn hàng của chính mình (xem docs/api/openapi.yaml).
+// API để khách hàng thao tác trên đơn hàng của chính mình.
 //
 // Thứ tự guard theo contract: token hợp lệ (JwtAuthGuard) -> đã đổi mật khẩu lần đầu
 // (PasswordChangedGuard, 403 PASSWORD_CHANGE_REQUIRED) -> đúng vai trò (RolesGuard).
